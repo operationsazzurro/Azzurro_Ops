@@ -5056,7 +5056,7 @@ const INVTRK_STATUSES = [
   'Acknowledgement Received','Acknowledgment submitted to finance','Returned to Finance','Not Applicable'
 ];
 const INVTRK_ACK = 'Acknowledgement Received', INVTRK_FIN = 'Acknowledgment submitted to finance';
-const invTrk = { month:null, company:'', manager:'', status:'', q:'', rows:[], selected:new Set() };
+const invTrk = { month:null, company:'', manager:'', submission:'', status:'', q:'', rows:[], selected:new Set() };
 
 function invTrkToday(){ const d=new Date(); return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10); }
 function invTrkMonthLabel(m){ return m ? new Date(m.slice(0,7)+'-01T00:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'}) : ''; }
@@ -5162,7 +5162,8 @@ async function renderInvoiceTracker(el){
         ${writeOk?`<button class="btn btn-primary" id="itScanInv">📷 Scan invoices</button>
         <button class="btn btn-primary" id="itScanAck">✅ Scan acknowledgements</button>
         <button class="btn" id="itAdd">+ Add</button>
-        <button class="btn" id="itUpload">⬆ Upload Excel</button>`:''}
+        <button class="btn" id="itUpload">⬆ Upload Excel</button>
+        <button class="btn" id="itSites" title="Upload the updated site list - applied to every month from the month you choose">🏢 Upload site list</button>`:''}
         <button class="btn" id="itTemplate">Template</button>
         <button class="btn" id="itExport">⬇ Export Excel</button>
       </div></div>
@@ -5170,6 +5171,7 @@ async function renderInvoiceTracker(el){
       <input type="month" id="itMonth" value="${esc(invTrk.month)}" style="width:auto;">
       <select id="itCompany" style="width:auto;"><option value="">All companies</option>${Object.keys(INVTRK_COMPANIES).map(c=>`<option ${invTrk.company===c?'selected':''}>${c}</option>`).join('')}</select>
       <select id="itManager" style="width:auto;"><option value="">All managers</option>${managers.map(m=>`<option ${invTrk.manager===m?'selected':''}>${esc(m)}</option>`).join('')}</select>
+      <select id="itSubmission" style="width:auto;"><option value="">All submissions</option>${[...new Set(invTrk.rows.map(r=>(r.submission_mode||'').trim()).filter(Boolean))].sort().map(x=>`<option ${invTrk.submission===x?'selected':''}>${esc(x)}</option>`).join('')}</select>
       <select id="itStatus" style="width:auto;"><option value="">All statuses</option>${INVTRK_STATUSES.map(s=>`<option ${invTrk.status===s?'selected':''}>${esc(s)}</option>`).join('')}</select>
       <input class="search-box" id="itSearch" placeholder="Search client / invoice no..." value="${esc(invTrk.q)}">
       ${writeOk?`<button class="btn" id="itFinance" disabled>Submit to Finance (0)</button>
@@ -5179,7 +5181,7 @@ async function renderInvoiceTracker(el){
     <div class="grid-4" id="itStats" style="margin-bottom:12px;"></div>
     <div style="overflow-x:auto;"><table><thead><tr>
       ${writeOk?'<th><input type="checkbox" id="itAll" title="Select all shown"></th>':''}
-      <th>Co.</th><th>Sl</th><th>Client</th><th>Manager</th><th>Status</th><th>Handover</th><th>Ack Rec'd</th><th>Ack to Finance</th>
+      <th>Co.</th><th>Sl</th><th>Client</th><th>Manager</th><th>Submission</th><th>Status</th><th>Handover</th><th>Ack Rec'd</th><th>Ack to Finance</th>
       <th style="text-align:right;">Amount</th><th>Inv. Date</th><th>Inv. No</th><th>Remarks</th>${writeOk?'<th></th>':''}
     </tr></thead><tbody id="itBody"></tbody></table></div>
     <p class="hint">Scans are read by the AI on your bot server (chat ⚙ → bot server address and key). Check the filled values before saving. Invoice numbers are matched per company.</p>
@@ -5189,8 +5191,9 @@ async function renderInvoiceTracker(el){
     const q=invTrk.q.toLowerCase();
     const shown = invTrk.rows.filter(r=>
       (!invTrk.company||r.company===invTrk.company) && (!invTrk.manager||(r.manager||'').trim()===invTrk.manager) &&
+      (!invTrk.submission||(r.submission_mode||'').trim()===invTrk.submission) &&
       (!invTrk.status||(r.status||'Not Received from Accounts')===invTrk.status) &&
-      (!q || `${r.client_name} ${r.invoice_no||''} ${r.remarks||''} ${r.manager||''}`.toLowerCase().includes(q)));
+      (!q || `${r.client_name} ${r.invoice_no||''} ${r.remarks||''} ${r.manager||''} ${r.submission_mode||''}`.toLowerCase().includes(q)));
     const count = s=>shown.filter(r=>(r.status||'Not Received from Accounts')===s).length;
     const total = shown.reduce((a,r)=>a+(Number(r.amount)||0),0);
     document.getElementById('itStats').innerHTML = `
@@ -5201,12 +5204,12 @@ async function renderInvoiceTracker(el){
       <div class="stat-card"><div class="label">Invoiced amount (AED)</div><div class="value" style="font-size:22px;">${invTrkMoney(total)}</div></div>`;
     document.getElementById('itBody').innerHTML = shown.length ? shown.map(r=>`<tr>
       ${writeOk?`<td><input type="checkbox" data-sel="${r.id}" ${invTrk.selected.has(r.id)?'checked':''}></td>`:''}
-      <td>${esc(r.company)}</td><td>${r.sl_no??''}</td><td>${esc(r.client_name)}</td><td>${esc(r.manager||'')}</td>
+      <td>${esc(r.company)}</td><td>${r.sl_no??''}</td><td>${esc(r.client_name)}</td><td>${esc(r.manager||'')}</td><td style="font-size:12px;">${esc(r.submission_mode||'')}</td>
       <td>${invTrkBadge(r.status)}</td><td>${fmtDate(r.handover_date)}</td><td>${fmtDate(r.ack_received_date)}</td><td>${fmtDate(r.ack_submitted_date)}</td>
       <td style="text-align:right; white-space:nowrap;">${invTrkMoney(r.amount)}</td><td>${fmtDate(r.invoice_date)}</td><td>${esc(r.invoice_no||'—')}</td>
       <td style="max-width:220px; font-size:12px; color:var(--text-mid);">${esc(r.remarks||'')}</td>
       ${writeOk?`<td style="white-space:nowrap;"><button class="icon-btn" data-edit="${r.id}" title="Edit">✎</button>${isAdmin()?`<button class="icon-btn" data-del="${r.id}" title="Delete">🗑</button>`:''}</td>`:''}
-    </tr>`).join('') : `<tr class="empty-row"><td colspan="14">No rows for this month${invTrk.rows.length?' with these filters':''}.${(!invTrk.rows.length&&writeOk)?' Use “New month list” to copy last month\'s clients, or Upload Excel.':''}</td></tr>`;
+    </tr>`).join('') : `<tr class="empty-row"><td colspan="15">No rows for this month${invTrk.rows.length?' with these filters':''}.${(!invTrk.rows.length&&writeOk)?' Use “New month list” to copy last month\'s clients, or Upload Excel.':''}</td></tr>`;
     invTrk.shown = shown;
     bindRows();
   };
@@ -5226,6 +5229,7 @@ async function renderInvoiceTracker(el){
   document.getElementById('itMonth').onchange = e=>{ if(e.target.value){ invTrk.month=e.target.value; invTrk.selected.clear(); renderContent(); } };
   document.getElementById('itCompany').onchange = e=>{ invTrk.company=e.target.value; draw(); };
   document.getElementById('itManager').onchange = e=>{ invTrk.manager=e.target.value; draw(); };
+  document.getElementById('itSubmission').onchange = e=>{ invTrk.submission=e.target.value; draw(); };
   document.getElementById('itStatus').onchange = e=>{ invTrk.status=e.target.value; draw(); };
   document.getElementById('itSearch').oninput = e=>{ invTrk.q=e.target.value; draw(); };
   document.getElementById('itExport').onclick = ()=>invTrkExport(invTrk.shown||invTrk.rows);
@@ -5234,6 +5238,7 @@ async function renderInvoiceTracker(el){
   document.getElementById('itAll').onchange = e=>{ (invTrk.shown||[]).forEach(r=>e.target.checked?invTrk.selected.add(r.id):invTrk.selected.delete(r.id)); draw(); };
   document.getElementById('itAdd').onclick = ()=>invTrkEdit(null);
   document.getElementById('itUpload').onclick = invTrkUploadExcel;
+  document.getElementById('itSites').onclick = invTrkUploadSites;
   document.getElementById('itScanInv').onclick = ()=>invTrkScan('invoice');
   document.getElementById('itScanAck').onclick = ()=>invTrkScan('ack');
   document.getElementById('itFinance').onclick = async ()=>{
@@ -5258,7 +5263,7 @@ function invTrkFields(){
     {k:'month',l:'Invoice month',type:'month'},
     {k:'company',l:'Company',type:'select',options:Object.keys(INVTRK_COMPANIES)},
     {k:'sl_no',l:'Sl. No',type:'number'},
-    {k:'client_name',l:'Client name'},{k:'manager',l:'Manager'},
+    {k:'client_name',l:'Client name'},{k:'manager',l:'Manager'},{k:'submission_mode',l:'Submission (Hard / Soft / Portal)'},
     {k:'status',l:'Status',type:'select',options:INVTRK_STATUSES},
     {k:'invoice_no',l:'Invoice No'},{k:'invoice_date',l:'Invoice date',type:'date'},{k:'amount',l:'Amount (AED, incl. VAT)',type:'number'},
     {k:'handover_date',l:'Handover date (to Area Manager)',type:'date'},
@@ -5271,7 +5276,7 @@ function invTrkClean(v){
   const out={...v};
   if(out.month) out.month = String(out.month).slice(0,7)+'-01';
   ['sl_no','amount'].forEach(k=>{ out[k] = (out[k]===''||out[k]==null) ? null : Number(out[k]); });
-  ['invoice_date','handover_date','ack_received_date','ack_submitted_date','invoice_no','manager','remarks'].forEach(k=>{ if(out[k]==='') out[k]=null; });
+  ['invoice_date','handover_date','ack_received_date','ack_submitted_date','invoice_no','manager','remarks','submission_mode'].forEach(k=>{ if(out[k]==='') out[k]=null; });
   if(out.client_name) out.client_name = out.client_name.trim();
   return out;
 }
@@ -5634,14 +5639,14 @@ async function invTrkReviewAcks(m, found){
 
 // ---------------------------------------------------------------- Excel: template, upload, export
 const INVTRK_COLS = [
-  ['month','Month (YYYY-MM)'],['company','Company'],['sl_no','Sl No'],['client_name','Client Name'],['manager','Manager'],['status','Status'],
+  ['month','Month (YYYY-MM)'],['company','Company'],['sl_no','Sl No'],['client_name','Client Name'],['manager','Manager'],['submission_mode','Submission Hard/Soft/Portal'],['status','Status'],
   ['handover_date','Handover Date'],['ack_received_date','Ack Received Date'],['ack_submitted_date','Ack Submitted to Finance Date'],
   ['amount','Amount'],['invoice_date','Invoice Date'],['invoice_no','Invoice No'],['remarks','Remarks']
 ];
 function invTrkTemplate(){
   const wb=XLSX.utils.book_new();
   const ws=XLSX.utils.aoa_to_sheet([INVTRK_COLS.map(c=>c[1]),
-    [invTrk.month,'AFM',1,'AWQAF','Gulam','Submitted to Area Manager','2026-10-01','','',5250,'2026-09-30','1201','']]);
+    [invTrk.month,'AFM',1,'AWQAF','Gulam','Hard','Submitted to Area Manager','2026-10-01','','',5250,'2026-09-30','1201','']]);
   ws['!cols']=INVTRK_COLS.map(c=>({wch:Math.max(12,c[1].length+2)})); ws['!cols'][3]={wch:40};
   XLSX.utils.book_append_sheet(wb, ws, 'Invoices');
   const lists=[['Company code','Company name','','Status']];
@@ -5661,6 +5666,7 @@ function invTrkHeaderKey(h){
   if(/^month\b/.test(t)) return 'month';
   if(/^company/.test(t)) return 'company';
   if(/^(sl|s) ?no\b|^sl\b|^s no\b|^serial/.test(t)) return 'sl_no';
+  if(/submission|hard soft|portal/.test(t)) return 'submission_mode';
   if(/client/.test(t)) return 'client_name';
   if(/manager/.test(t)) return 'manager';
   if(/^status/.test(t)) return 'status';
@@ -5702,6 +5708,7 @@ function invTrkParseWorkbook(wb, defMonth){
       const amt=o.amount==null||o.amount===''?null:Number(String(o.amount).replace(/[^0-9.\-]/g,''));
       rows.push({ month:month+'-01', company, sl_no:Number.isFinite(+o.sl_no)&&o.sl_no!==null&&o.sl_no!==''?Math.round(+o.sl_no):null,
         client_name:String(o.client_name).replace(/\s+/g,' ').trim(), manager:o.manager?String(o.manager).trim():null,
+        submission_mode:o.submission_mode?String(o.submission_mode).replace(/\s+/g,' ').trim():null,
         status:invTrkStatus(o.status)||(o.invoice_no?'Submitted to Area Manager':'Not Received from Accounts'),
         amount:Number.isFinite(amt)?amt:null, invoice_no:o.invoice_no!=null&&o.invoice_no!==''?String(o.invoice_no).trim():null,
         remarks:rem.filter(Boolean).join(' · ')||null, ...dates, _sheet:name });
@@ -5768,21 +5775,68 @@ function invTrkUploadExcel(){
     invTrk.month=plan[0].month.slice(0,7); renderContent();
   };
 }
+// ---- site list: upload the updated sites, applied to every month from the chosen month onward
+function invTrkUploadSites(){
+  const now=invTrkToday().slice(0,7);
+  const m=invTrkModal('Upload updated site list', `
+    <p class="hint" style="margin-top:0;">Upload the site list workbook (sheets <b>ABC / AFM / RCS / ABCP</b> with Sl.no, Client Name, Submission, Manager).
+    From the month you choose, every month gets exactly these sites: new sites are added, existing ones get the new Sl.no / manager / submission,
+    and later months are prefilled from it. Invoice data already entered is never removed. Only the companies in the file are changed.</p>
+    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+      <div class="field"><label>Apply from month</label><input type="month" id="itsMonth" value="${esc(invTrk.month||now)}"></div>
+      <div class="field" style="flex:1; min-width:260px;"><label>Site list file</label><input type="file" id="itsFile" accept=".xlsx,.xls,.csv"></div>
+    </div>
+    <label style="font-size:12.5px; display:flex; gap:6px; align-items:center;"><input type="checkbox" id="itsRemove" checked>
+      Remove sites that are not in the list (only where nothing has been entered yet - rows with an invoice, amount or status are kept)</label>
+    <div id="itmProgress" style="font-size:12.5px; color:var(--text-mid); margin:8px 0;"></div><div id="itmReview"></div>`,
+    `<button class="btn btn-primary" id="itsCheck">Check file</button><button class="btn btn-primary" id="itsGo" style="display:none;">Apply site list</button>`);
+  let sites=null;
+  m.querySelector('#itsCheck').onclick=async()=>{
+    const f=m.querySelector('#itsFile').files[0], prog=m.querySelector('#itmProgress');
+    if(!f){ prog.textContent='Choose the site list file.'; return; }
+    try{
+      const wb=XLSX.read(await f.arrayBuffer(),{type:'array', cellDates:true});
+      const { rows, skipped, notes } = invTrkParseWorkbook(wb, m.querySelector('#itsMonth').value||now);
+      if(!rows.length){ prog.innerHTML='<span style="color:var(--red)">No sites found. Each sheet needs a “Client Name” column and must be named ABC, AFM, RCS or ABCP.</span>'; return; }
+      sites=rows.map(r=>({company:r.company, sl_no:r.sl_no, client_name:r.client_name, manager:r.manager||'', submission:r.submission_mode||''}));
+      const by={}; sites.forEach(x=>by[x.company]=(by[x.company]||0)+1);
+      prog.innerHTML=`<b>${sites.length}</b> sites read: ${Object.entries(by).map(([c,n])=>`${c} ${n}`).join(', ')}.`+
+        (skipped.length?` Skipped sheets: ${skipped.map(esc).join(', ')}.`:'')+(notes.length?`<div style="color:var(--amber)">${notes.slice(0,6).map(esc).join('<br>')}</div>`:'')+
+        `<div>They will be applied to <b>${esc(invTrkMonthLabel(m.querySelector('#itsMonth').value))}</b> and every month after it.</div>`;
+      m.querySelector('#itmReview').innerHTML=`<div style="max-height:300px; overflow:auto;"><table style="font-size:11.5px;"><thead><tr><th>Co.</th><th>Sl</th><th>Client / Site</th><th>Manager</th><th>Submission</th></tr></thead><tbody>${
+        sites.map(x=>`<tr><td>${esc(x.company)}</td><td>${x.sl_no??''}</td><td>${esc(x.client_name)}</td><td>${esc(x.manager)}</td><td>${esc(x.submission)}</td></tr>`).join('')}</tbody></table></div>`;
+      m.querySelector('#itsGo').style.display='';
+    }catch(e){ prog.innerHTML=`<span style="color:var(--red)">Could not read the file: ${esc(e.message||e)}</span>`; }
+  };
+  m.querySelector('#itsGo').onclick=async()=>{
+    if(!sites) return; const go=m.querySelector('#itsGo'), prog=m.querySelector('#itmProgress'); const mo=m.querySelector('#itsMonth').value;
+    if(!mo){ prog.textContent='Choose the month.'; return; }
+    if(!confirm(`Apply ${sites.length} sites to ${invTrkMonthLabel(mo)} and every month after it?`)) return;
+    go.disabled=true; prog.textContent='Applying…';
+    const { data, error } = await sb.rpc('invoice_tracker_apply_sites', { from_month: mo+'-01', sites, remove_missing: m.querySelector('#itsRemove').checked });
+    go.disabled=false;
+    if(error){ prog.innerHTML=`<span style="color:var(--red)">Failed: ${esc(error.message)}${/apply_sites|function/i.test(error.message||'')?' - run the latest invoice_tracker_update_dec.sql in Supabase first':''}</span>`; return; }
+    prog.innerHTML=`✓ Done (${esc(invTrkMonthLabel(String(data.from)))} – ${esc(invTrkMonthLabel(String(data.to)))}): <b>${data.added}</b> site rows added, <b>${data.updated}</b> updated, <b>${data.removed}</b> removed.`+
+      (data.not_in_list_kept?` <span style="color:var(--amber)">${data.not_in_list_kept} row(s) not in the list were kept because they already have invoice data - check them.</span>`:'');
+    m.querySelector('#itmReview').innerHTML=''; go.style.display='none';
+    invTrk.month=mo; invTrk.filled={}; renderContent();
+  };
+}
 function invTrkExport(rows){
   if(!rows.length){ alert('Nothing to export for this month / filter.'); return; }
   const wb=XLSX.utils.book_new();
-  const head=['Sl.no','Client Name','Manager','Status','Handover.Date','Ack Received Date','ACKNOWLEDGEMENT SUBMITTED DATE','Inv. Amount','Inv.Date','Invoice No','Remarks'];
+  const head=['Sl.no','Client Name','Manager','Submission Hard/Soft/Portal','Status','Handover.Date','Ack Received Date','ACKNOWLEDGEMENT SUBMITTED DATE','Inv. Amount','Inv.Date','Invoice No','Remarks'];
   const d=s=>s?new Date(s+'T00:00:00'):null;
   Object.keys(INVTRK_COMPANIES).forEach(co=>{
     const rs=rows.filter(r=>r.company===co); if(!rs.length) return;
-    const aoa=[[INVTRK_COMPANIES[co]],head, ...rs.map((r,i)=>[r.sl_no??i+1, r.client_name, r.manager||'', r.status||'', d(r.handover_date), d(r.ack_received_date), d(r.ack_submitted_date),
+    const aoa=[[INVTRK_COMPANIES[co]],head, ...rs.map((r,i)=>[r.sl_no??i+1, r.client_name, r.manager||'', r.submission_mode||'', r.status||'', d(r.handover_date), d(r.ack_received_date), d(r.ack_submitted_date),
       r.amount==null?null:Number(r.amount), d(r.invoice_date), r.invoice_no&&/^\d+$/.test(r.invoice_no)?Number(r.invoice_no):(r.invoice_no||''), r.remarks||''])];
     const total=rs.reduce((a,r)=>a+(Number(r.amount)||0),0);
-    aoa.push([],['','Total','','','','','',Math.round(total*100)/100]);
+    aoa.push([],['','Total','','','','','','',Math.round(total*100)/100]);
     const ws=XLSX.utils.aoa_to_sheet(aoa,{cellDates:true, dateNF:'dd-mmm-yyyy'});
     ws['!merges']=[{s:{r:0,c:0},e:{r:0,c:head.length-1}}];
-    ws['!cols']=[{wch:6},{wch:46},{wch:13},{wch:34},{wch:13},{wch:14},{wch:16},{wch:13},{wch:12},{wch:11},{wch:30}];
-    Object.keys(ws).forEach(a=>{ const c=ws[a]; if(c&&c.t==='d') c.z='dd-mmm-yyyy'; if(c&&c.t==='n'&&/^H\d+$/.test(a)) c.z='#,##0.00'; });
+    ws['!cols']=[{wch:6},{wch:46},{wch:13},{wch:16},{wch:34},{wch:13},{wch:14},{wch:16},{wch:13},{wch:12},{wch:11},{wch:30}];
+    Object.keys(ws).forEach(a=>{ const c=ws[a]; if(c&&c.t==='d') c.z='dd-mmm-yyyy'; if(c&&c.t==='n'&&/^I\d+$/.test(a)) c.z='#,##0.00'; });
     XLSX.utils.book_append_sheet(wb, ws, co);
   });
   const mo=new Date(invTrk.month+'-01T00:00:00');
