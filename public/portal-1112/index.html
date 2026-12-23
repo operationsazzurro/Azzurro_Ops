@@ -5223,7 +5223,7 @@ async function renderInvoiceTracker(el){
       <div class="stat-card"><div class="label">Clients / rows</div><div class="value">${shown.length}</div></div>
       <div class="stat-card crit"><div class="label">Not received from Accounts</div><div class="value">${count('Not Received from Accounts')}</div></div>
       <div class="stat-card warn"><div class="label">With manager / client</div><div class="value">${count('Received from Accounts')+count('Submitted to Area Manager')+count('Submitted to Client')}</div></div>
-      <div class="stat-card ok"><div class="label">Ack received · to Finance</div><div class="value">${count(INVTRK_ACK)} · ${count(INVTRK_FIN)}</div></div>
+      <div class="stat-card ok"><div class="label">Ack submitted to Finance</div><div class="value">${count(INVTRK_FIN)}</div></div>
       <div class="stat-card"><div class="label">Invoiced amount (AED)</div><div class="value" style="font-size:22px;">${invTrkMoney(total)}</div></div>`;
     document.getElementById('itBody').innerHTML = shown.length ? shown.map(r=>`<tr>
       ${writeOk?`<td><input type="checkbox" data-sel="${r.id}" ${invTrk.selected.has(r.id)?'checked':''}></td>`:''}
