@@ -5134,6 +5134,13 @@ async function renderInvoiceTracker(el){
     if(last && last.length) invTrk.month = String(last[0].month).slice(0,7);
     else { const d=new Date(); d.setDate(1); d.setMonth(d.getMonth()-1); invTrk.month = d.toISOString().slice(0,7); }
   }
+  // every month is prefilled from the month before (skipped months too) - once per month per visit
+  invTrk.filled = invTrk.filled || {};
+  if(canWrite() && !invTrk.filled[invTrk.month]){
+    invTrk.filled[invTrk.month] = true;
+    const { data:added, error:fillErr } = await sb.rpc('invoice_tracker_fill_months', { upto_month: invTrk.month+'-01' });
+    invTrk.prefilled = (!fillErr && added) ? added : 0;
+  } else invTrk.prefilled = 0;
   const { data, error } = await sb.from('invoice_tracker').select('*').eq('month', invTrk.month+'-01')
     .order('company').order('sl_no',{ascending:true, nullsFirst:false}).order('client_name');
   if(error){
@@ -5168,6 +5175,7 @@ async function renderInvoiceTracker(el){
       ${writeOk?`<button class="btn" id="itFinance" disabled>Submit to Finance (0)</button>
       <button class="btn" id="itNewMonth" title="Copy last month's client list into this month">New month list</button>`:''}
     </div>
+    ${invTrk.prefilled?`<p class="hint" style="margin:0 0 10px; color:var(--cyan);">✓ ${invTrk.prefilled} client row(s) prefilled from the previous month.</p>`:''}
     <div class="grid-4" id="itStats" style="margin-bottom:12px;"></div>
     <div style="overflow-x:auto;"><table><thead><tr>
       ${writeOk?'<th><input type="checkbox" id="itAll" title="Select all shown"></th>':''}
@@ -5430,15 +5438,14 @@ async function invTrkReviewInvoices(m, found){
   const prog=m.querySelector('#itmProgress');
   const monthOf=x=>(x.period||(x.invoice_date||'').slice(0,7)||invTrk.month);
   const months=[...new Set(found.map(monthOf))].sort();
-  // 1) a month with no list yet (e.g. October/November) gets one first, copied from the month before
+  // 1) make sure each scanned month has its client list for every company (the database copies
+  //    a company's list from its latest full month; a company that already has its list is left alone)
   const created=[];
   for(const mo of months){
-    const { count } = await sb.from('invoice_tracker').select('id',{count:'exact', head:true}).eq('month', mo+'-01');
-    if(count===0){
-      const { data:n, error } = await sb.rpc('invoice_tracker_new_month', { target_month: mo+'-01' });
-      created.push(error ? `<span style="color:var(--red)">${esc(invTrkMonthLabel(mo))}: list could not be created (${esc(error.message)})</span>`
-                         : `${esc(invTrkMonthLabel(mo))} list created (${n||0} clients)`);
-    }
+    let { data:n, error } = await sb.rpc('invoice_tracker_fill_months', { upto_month: mo+'-01' });
+    if(error && /fill_months|function/i.test(error.message||'')) ({ data:n, error } = await sb.rpc('invoice_tracker_new_month', { target_month: mo+'-01' }));
+    if(error) created.push(`<span style="color:var(--red)">${esc(invTrkMonthLabel(mo))}: client list could not be prepared (${esc(error.message)})</span>`);
+    else if(n) created.push(`${esc(invTrkMonthLabel(mo))}: ${n} client(s) added to the list`);
   }
   const { data:existing } = await sb.from('invoice_tracker').select('*').in('month', months.map(x=>x+'-01'));
   const pool=existing||[];
@@ -5454,6 +5461,8 @@ async function invTrkReviewInvoices(m, found){
     already=already.concat(data||[]);
   }
   const rowsOf=(month,company)=>pool.filter(r=>String(r.month).slice(0,7)===month && (!company||r.company===company));
+  { const empty=[...new Set(found.filter(x=>x.company && !rowsOf(monthOf(x),x.company).length).map(x=>`${x.company} ${invTrkMonthLabel(monthOf(x))}`))];
+    if(empty.length) created.push(`<span style="color:var(--amber)">No client list to copy for ${esc(empty.join(', '))} - upload it once with “Upload Excel”, then scan again</span>`); }
   // Matching order (per invoice):
   //   invoice no already on a row → a name you picked before (remembered) →
   //   SITE box in the middle of the invoice (e.g. "ZAHIA MALL SHARJAH") →
@@ -5491,7 +5500,7 @@ async function invTrkReviewInvoices(m, found){
     const rest=rs.filter(o=>!top.includes(o)).sort((a,b)=>(a.r.sl_no??1e9)-(b.r.sl_no??1e9));
     const opt=o=>`<option value="${o.r.id}" ${o.r.id===sel?'selected':''}>${top.includes(o)?'★ ':''}${esc(o.r.company)} ${o.r.sl_no??''} · ${esc(o.r.client_name)}${o.r.invoice_no?' · #'+esc(o.r.invoice_no):''}</option>`;
     return `<option value="" ${!sel?'selected':''}>⚠ Select tracker row (input needed)</option><option value="__new" ${sel==='__new'?'selected':''}>➕ New row</option>`+
-      (rs.length?'':`<option value="" disabled>(no ${esc(company||'')} clients in ${esc(invTrkMonthLabel(month))})</option>`)+
+      (rs.length?'':`<option value="" disabled>(no ${esc(company||'')} clients in ${esc(invTrkMonthLabel(month))} - use Upload Excel or New month list)</option>`)+
       top.map(opt).join('')+(top.length&&rest.length?'<option disabled>──────────</option>':'')+rest.map(opt).join('');
   };
   found.forEach(x=>{ x.month=monthOf(x);
