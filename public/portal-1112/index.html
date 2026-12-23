@@ -607,32 +607,6 @@ button,[role="button"],.mic-btn{touch-action:manipulation}
 @media(max-width:380px){.command-column,.command-column.right,.grid-4{grid-template-columns:minmax(0,1fr)}.brand h1{font-size:13px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
-/* ---------- Client Complaints ---------- */
-.cc-filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
-.cc-filters label{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-dim);font-family:'JetBrains Mono',monospace;text-transform:uppercase;letter-spacing:.05em}
-.cc-filters select,.cc-filters input[type=date]{width:auto}
-.cc-kpis{margin-bottom:0;grid-template-columns:repeat(4,minmax(0,1fr))}
-@media(max-width:900px){.cc-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.cc-kpis .stat-card .value{font-size:28px}
-.cc-sub{font-size:11px;color:var(--text-dim);margin-top:2px}
-.cc-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-bottom:0}
-.cc-charts .cc-wide{grid-column:1/-1}
-.cc-charts .panel{margin-bottom:0}
-.cc-charts + .panel{margin-top:18px}
-.cc-chart{position:relative;height:240px}
-.cc-chart.cc-tall{height:320px}
-.cc-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:12.5px;font-style:italic;pointer-events:none}
-.badge.cc-hold{background:rgba(255,255,255,.08);color:var(--text-mid)}
-.badge.cc-late{background:rgba(241,138,89,.16);color:#f18a59}
-.cc-table td{font-size:12.5px}
-.cc-table .badge{white-space:nowrap}
-.cc-table tr.cc-row{cursor:pointer}
-.cc-kv{display:grid;grid-template-columns:170px 1fr;gap:10px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.05);font-size:13px}
-.cc-kv>span{color:var(--text-dim);font-size:11px;text-transform:uppercase;letter-spacing:.05em;font-family:'JetBrains Mono',monospace;padding-top:2px}
-.cc-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}
-.modal.cc-modal-wide{width:760px}
-@media(max-width:760px){.cc-charts{grid-template-columns:minmax(0,1fr)}.cc-form-grid{grid-template-columns:minmax(0,1fr)}.cc-kv{grid-template-columns:1fr}.cc-chart.cc-tall{height:300px}}
-
 </style>
 </head>
 <body>
@@ -2137,7 +2111,52 @@ async function renderVisits(el){
   });
 }
 
-// renderComplaints(el) -> see the CLIENT COMPLAINTS script near the end of this file
+async function renderComplaints(el){
+  const { data, error } = await sb.from('client_complaints').select('*, sites(site_name)').order('date_raised',{ascending:false});
+  if(error) throw error;
+  const rows = data||[];
+  const writeOk = canWrite();
+  el.innerHTML = `<div class="panel"><div class="toolbar"><div class="panel-title" style="margin:0;">Client Complaints (${rows.length})</div>
+    <div style="display:flex; gap:8px;">
+      <input class="search-box" id="tblSearch" placeholder="Search...">
+      ${writeOk?'<button class="btn" id="importBtn">⬆ Import CSV</button><button class="btn btn-primary" id="addBtn">+ Log Complaint</button>':''}
+    </div></div>
+    <div style="overflow-x:auto;"><table><thead><tr><th>Site</th><th>Date</th><th>Category</th><th>Severity</th><th>Status</th>${writeOk?'<th></th>':''}</tr></thead>
+    <tbody>${rows.length? rows.map((r,i)=>`<tr><td>${esc(r.sites?.site_name||'—')}</td><td>${fmtDate(r.date_raised)}</td><td>${esc(r.category)}</td><td>${esc(r.severity)}</td><td><span class="badge ${r.status==='resolved'||r.status==='closed'?'done':r.status==='in_progress'?'progress':'open'}">${r.status}</span></td>${writeOk?`<td><button class="icon-btn" data-edit-idx="${i}" title="Edit">✎</button>${isAdmin()?`<button class="icon-btn" data-delete-id="${r.id}" data-delete-label="this complaint" title="Delete">🗑</button>`:''}</td>`:''}</tr>`).join('')
+      : `<tr class="empty-row"><td colspan="${writeOk?6:5}">No complaints logged.</td></tr>`}</tbody></table></div></div>`;
+  document.getElementById('tblSearch').oninput = (e)=>{
+    const q = e.target.value.toLowerCase();
+    el.querySelectorAll('table tbody tr').forEach(tr=>{
+      tr.style.display = tr.textContent.toLowerCase().includes(q) ? '' : 'none';
+    });
+  };
+  if(isAdmin()){
+    el.querySelectorAll('[data-delete-id]').forEach(btn=>{
+      btn.onclick = ()=> deleteRecord('client_complaints', btn.dataset.deleteId, btn.dataset.deleteLabel);
+    });
+  }
+  const complaintFields = [
+    {k:'site_id',l:'Site',type:'site-search'},{k:'date_raised',l:'Date raised',type:'date'},{k:'raised_by',l:'Raised by'},{k:'category',l:'Category'},
+    {k:'severity',l:'Severity',type:'select',options:['low','medium','high','critical']},
+    {k:'status',l:'Status',type:'select',options:['open','in_progress','resolved','closed']},
+    {k:'description',l:'Description'},{k:'resolution_notes',l:'Resolution notes'}
+  ];
+  if(!writeOk) return;
+  document.getElementById('importBtn').onclick = async ()=>{ openBulkImport('client_complaints', complaintFields, 'Complaints (site_id must be a valid site UUID)', await sitesReferenceForImport()); };
+  document.getElementById('addBtn').onclick = ()=> openForm('Client Complaint', complaintFields, async(values)=>{
+    const { error } = await sb.from('client_complaints').insert(values);
+    if(error) alert('Save failed: '+error.message); else renderContent();
+  });
+  el.querySelectorAll('[data-edit-idx]').forEach(btn=>{
+    btn.onclick = ()=>{
+      const row = rows[Number(btn.dataset.editIdx)];
+      openForm('Client Complaint', complaintFields, async(values)=>{
+        const { error } = await sb.from('client_complaints').update(values).eq('id', row.id);
+        if(error) alert('Update failed: '+error.message); else renderContent();
+      }, row);
+    };
+  });
+}
 
 async function renderFollowups(el){
   const { data, error } = await sb.from('client_followups').select('*, sites(site_name)').order('next_action_date');
@@ -3986,11 +4005,9 @@ async function answerQuery(q){
       return `${short.length} site${short.length>1?'s have':' has'} a shortage: ` + short.map(s=>`${s.site_name}, short by ${s.shortage}`).join('; ') + '.';
     }
     if(query.includes('complaint')){
-      const { data } = await sb.from('client_complaints').select('*, sites(site_name)').not('status','in','(closed,resolved)');
+      const { data } = await sb.from('client_complaints').select('*, sites(site_name)').neq('status','closed');
       if(!data || !data.length) return "No open complaints. Great news.";
-      const today = new Date().toLocaleDateString('en-CA');
-      const overdue = data.filter(c=>c.target_close_date && c.target_close_date < today).length;
-      return `There are ${data.length} open complaint${data.length>1?'s':''}${overdue?`, ${overdue} overdue`:''}: ` + data.slice(0,5).map(c=>`${c.ref_no?c.ref_no+', ':''}${c.category||'complaint'} at ${c.sites?.site_name||'a site'}, ${c.severity} priority`).join('; ') + '.';
+      return `There are ${data.length} open complaint${data.length>1?'s':''}: ` + data.slice(0,5).map(c=>`${c.category||'complaint'} at ${c.sites?.site_name||'a site'}, ${c.severity} severity`).join('; ') + '.';
     }
     if(query.includes('expir')){
       const today = new Date().toISOString().slice(0,10);
@@ -5054,15 +5071,29 @@ function invTrkKey(no){
   const digits=s.match(/\d+/g);
   return digits ? digits[digits.length-1].replace(/^0+(?=\d)/,'') : s;
 }
+const INVTRK_STOP = new Set(['llc','l','co','company','the','est','establishment','fze','fzc','fzco','fz','pjsc','psc','opc','br','branch',
+  'trading','tr','gen','general','services','service','svc','and','of','for','uae','ltd','limited','inc','group','office','offices']);
 function invTrkNormName(s){
-  return String(s||'').toLowerCase().replace(/&/g,' and ').replace(/[^a-z0-9]+/g,' ')
-    .replace(/\b(llc|l l c|co|company|the|est|establishment|fze|fzc|fzco|pjsc|psc|opc|br|branch)\b/g,' ').replace(/\s+/g,' ').trim();
+  return String(s||'').toLowerCase().replace(/&/g,' and ').replace(/l\.l\.c/g,'llc').replace(/[^a-z0-9]+/g,' ').replace(/\s+/g,' ').trim();
 }
+function invTrkTokens(s){ return invTrkNormName(s).split(' ').filter(w=>w && !INVTRK_STOP.has(w)); }
+// 0..1: how likely a tracker client name and a name read from an invoice are the same client
 function invTrkSimilar(a,b){
-  const A=new Set(invTrkNormName(a).split(' ').filter(Boolean)), B=new Set(invTrkNormName(b).split(' ').filter(Boolean));
-  if(!A.size||!B.size) return 0;
-  let hit=0; A.forEach(w=>{ if(B.has(w)) hit++; });
-  return hit / Math.min(A.size,B.size) * (hit / Math.max(A.size,B.size)) ** 0.25;
+  const A=invTrkTokens(a), B=invTrkTokens(b);
+  if(!A.length||!B.length) return 0;
+  const ca=A.join(''), cb=B.join('');
+  if(ca===cb) return 1;
+  // names that differ only by a number (Tower 1 / Tower 2, Site 5 / Site 51) are different clients
+  const na=A.filter(w=>/^\d+$/.test(w)), nb=B.filter(w=>/^\d+$/.test(w));
+  if(na.length && nb.length && !na.some(w=>nb.includes(w))) return 0.3;
+  if(Math.min(ca.length,cb.length)>=5 && (ca.includes(cb)||cb.includes(ca))) return 0.9;   // "Dyna Trade" ~ "DYNATRADE MOTORS"
+  const near=(x,y)=> x===y || (x.length>=4 && y.length>=4 && (x.startsWith(y)||y.startsWith(x))) ||
+    (x.length>=5 && y.length>=5 && x.slice(0,5)===y.slice(0,5));                          // Ethihad ~ Etihad, Hosp ~ Hospital
+  const small=A.length<=B.length?A:B, big=small===A?B:A;
+  let hit=0; small.forEach(w=>{ if(big.some(v=>near(w,v))) hit++; });
+  let sc = hit/small.length * Math.pow(hit/big.length, 0.25);
+  if(near(A[0],B[0]) && A[0].length>=4) sc=Math.max(sc, 0.55);                              // same first (brand) word
+  return Math.min(sc, 0.95);
 }
 function invTrkParseDate(v){
   if(v==null||v==='') return null;
@@ -5267,27 +5298,72 @@ function invTrkCanvasJpeg(src, w, h){
   const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(src,0,0,c.width,c.height);
   return c.toDataURL('image/jpeg',0.82);
 }
-async function invTrkPages(file){
+// Opens a scan without rendering every page at once: pages are drawn only when read (a 300-page PDF is fine).
+async function invTrkOpenScan(file){
   if(/pdf$/i.test(file.type)||/\.pdf$/i.test(file.name)){
     const lib=await invTrkLoadPdf();
     const doc=await lib.getDocument({data:await file.arrayBuffer()}).promise;
-    const out=[];
-    for(let p=1;p<=Math.min(doc.numPages,40);p++){
-      const page=await doc.getPage(p); const v1=page.getViewport({scale:1});
+    return { count:Math.min(doc.numPages, 600), total:doc.numPages, page:async(n)=>{
+      const page=await doc.getPage(n); const v1=page.getViewport({scale:1});
       const vp=page.getViewport({scale:Math.min(2.5,1800/Math.max(v1.width,v1.height))});
       const c=document.createElement('canvas'); c.width=Math.round(vp.width); c.height=Math.round(vp.height);
       const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height);
       await page.render({canvasContext:g, viewport:vp}).promise;
-      out.push(c.toDataURL('image/jpeg',0.82));
-    }
-    return out;
+      const url=c.toDataURL('image/jpeg',0.82); page.cleanup(); c.width=c.height=0; return url;
+    }};
   }
   if(!/^image\//.test(file.type)) throw new Error('only PDF or image files (JPG/PNG) can be read');
   const url=URL.createObjectURL(file);
   try{
     const img=await new Promise((ok,fail)=>{ const i=new Image(); i.onload=()=>ok(i); i.onerror=()=>fail(new Error('this image type cannot be opened in the browser - save it as JPG or PDF')); i.src=url; });
-    return [invTrkCanvasJpeg(img, img.naturalWidth, img.naturalHeight)];
+    const jpg=invTrkCanvasJpeg(img, img.naturalWidth, img.naturalHeight);
+    return { count:1, total:1, page:async()=>jpg };
   }finally{ URL.revokeObjectURL(url); }
+}
+// Reads every page of one scan, 4 pages per request, 2 requests at a time. Pages where the AI found
+// nothing in a 4-page batch are read again one by one, so no invoice is skipped.
+async function invTrkReadScan(kind, file, onProgress){
+  const scan=await invTrkOpenScan(file);
+  const n=scan.count, items=[], hit=new Set(), failed=[];
+  const chunks=[]; for(let p=1;p<=n;p+=4) chunks.push(Array.from({length:Math.min(4,n-p+1)},(_,k)=>p+k));
+  let done=0;
+  const readPages=async(pages)=>{
+    for(let attempt=1;;attempt++){
+      try{
+        const imgs=[]; for(const pg of pages) imgs.push(await scan.page(pg));
+        const d=await invTrkRead(kind, imgs, file.name);
+        const list = kind==='invoice' ? d.invoices : d.items.map(x=>({...x, received_date:d.received_date, received_by:d.received_by, stamped:d.stamped}));
+        list.forEach(x=>{ const abs = x.page && x.page<=pages.length ? pages[x.page-1] : (pages.length===1?pages[0]:null); x.pageNo=abs; if(abs) hit.add(abs); });
+        if(pages.length===1 && list.length) hit.add(pages[0]);
+        return list;
+      }catch(e){
+        if(attempt>=2 || /not set up|update the bot server|invalid API key/i.test(e.message||'')) throw e;
+        await new Promise(r=>setTimeout(r, 6000));          // AI busy - wait and try once more
+      }
+    }
+  };
+  const worker=async()=>{
+    while(chunks.length){
+      const pages=chunks.shift();
+      try{
+        const list=await readPages(pages); items.push(...list);
+        // fewer invoices than pages? read the pages nothing started on, one by one
+        const missed = pages.length>1 && list.length<pages.length ? pages.filter(pg=>!hit.has(pg)) : [];
+        for(const pg of missed){ try{ items.push(...await readPages([pg])); }catch(e){ failed.push(`page ${pg}: ${e.message||e}`); } }
+      }catch(e){ failed.push(`pages ${pages[0]}-${pages[pages.length-1]}: ${e.message||e}`); }
+      done+=pages.length; onProgress && onProgress(Math.min(done,n), n, items.length);
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  // a multi-page invoice read in two parts -> keep one, fill gaps from the other
+  const merged=[];
+  items.sort((a,b)=>(a.pageNo||1e9)-(b.pageNo||1e9)).forEach(x=>{
+    const same=x.invoice_no && merged.find(y=>invTrkKey(y.invoice_no)===invTrkKey(x.invoice_no) && (!x.company||!y.company||x.company===y.company));
+    if(same) Object.keys(x).forEach(k=>{ if(same[k]==null||same[k]==='') same[k]=x[k]; });
+    else merged.push({...x});
+  });
+  const empty=[]; for(let pg=1;pg<=n;pg++) if(!hit.has(pg)) empty.push(pg);
+  return { items:merged, pages:n, total:scan.total, empty, failed };
 }
 async function invTrkRead(kind, pages, filename){
   const cfg=invTrkBotCfg();
@@ -5328,32 +5404,22 @@ async function invTrkScan(kind){
     if(!files.length){ prog.textContent='Choose at least one file.'; return; }
     if(!invTrkBotCfg()){ prog.innerHTML='<span style="color:var(--red)">Set the bot server first: open the chat, ⚙, enter the bot server address and API key.</span>'; return; }
     m.querySelector('#itmRead').disabled=true;
-    const found=[]; const errors=[];
+    const found=[]; const errors=[]; const notes=[];
     for(const [fi,file] of files.entries()){
       try{
-        prog.textContent=`Preparing ${file.name} (${fi+1}/${files.length})…`;
-        const pages=await invTrkPages(file);
-        const items=[];
-        let ackInfo={};
-        for(let p=0;p<pages.length;p+=4){
-          prog.textContent=`Reading ${file.name} - page ${p+1}${pages.length>1?' of '+pages.length:''} (${fi+1}/${files.length})…`;
-          const d=await invTrkRead(kind, pages.slice(p,p+4), file.name);
-          if(isInv) items.push(...d.invoices);
-          else { items.push(...d.items.map(x=>({...x, received_date:d.received_date, received_by:d.received_by, stamped:d.stamped}))); ackInfo=d; }
-        }
-        // a multi-page invoice read in two parts -> keep one, fill gaps from the other
-        const merged=[];
-        items.forEach(x=>{
-          const same=merged.find(y=>invTrkKey(y.invoice_no)===invTrkKey(x.invoice_no) && x.invoice_no && (!x.company||!y.company||x.company===y.company));
-          if(same) Object.keys(x).forEach(k=>{ if(same[k]==null||same[k]==='') same[k]=x[k]; });
-          else merged.push({...x});
-        });
-        if(!merged.length) errors.push(`${file.name}: no ${isInv?'invoice':'invoice number'} found`);
-        merged.forEach(x=>found.push({...x, file}));
+        prog.textContent=`Opening ${file.name} (${fi+1}/${files.length})…`;
+        const r=await invTrkReadScan(kind, file, (d,n,k)=>{
+          prog.textContent=`Reading ${file.name}${files.length>1?` (${fi+1}/${files.length})`:''}: page ${d} of ${n} - ${k} ${isInv?'invoice(s)':'invoice number(s)'} so far…`; });
+        if(!r.items.length) errors.push(`${file.name}: no ${isInv?'invoice':'invoice number'} found`);
+        r.items.forEach(x=>found.push({...x, file}));
+        notes.push(`${file.name}: ${r.pages} page(s) → ${r.items.length} ${isInv?'invoice(s)':'invoice number(s)'}`+
+          (r.total>r.pages?` <span style="color:var(--red)">(only the first ${r.pages} of ${r.total} pages are read - split the file)</span>`:'')+
+          (r.empty.length?` · no invoice starts on page(s) ${r.empty.join(', ')} <span style="color:var(--text-dim)">(continuation or blank pages are normal)</span>`:''));
+        r.failed.forEach(f=>errors.push(`${file.name}, ${f}`));
       }catch(e){ errors.push(`${file.name}: ${e.message||e}`); }
     }
     m.querySelector('#itmRead').disabled=false;
-    prog.innerHTML = `${found.length} ${isInv?'invoice(s)':'invoice number(s)'} found in ${files.length} file(s).` +
+    prog.innerHTML = `<b>${found.length}</b> ${isInv?'invoice(s)':'invoice number(s)'} found in ${files.length} file(s).<div style="font-size:11.5px;">${notes.join('<br>')}</div>` +
       (errors.length?`<div style="color:var(--red); margin-top:4px;">${errors.map(esc).join('<br>')}</div>`:'');
     if(found.length) await (isInv ? invTrkReviewInvoices(m, found) : invTrkReviewAcks(m, found));
   };
@@ -5361,34 +5427,105 @@ async function invTrkScan(kind){
 
 // ---- invoices: review + save
 async function invTrkReviewInvoices(m, found){
-  const months=[...new Set(found.map(x=>(x.period||(x.invoice_date||'').slice(0,7)||invTrk.month)))];
+  const prog=m.querySelector('#itmProgress');
+  const monthOf=x=>(x.period||(x.invoice_date||'').slice(0,7)||invTrk.month);
+  const months=[...new Set(found.map(monthOf))].sort();
+  // 1) a month with no list yet (e.g. October/November) gets one first, copied from the month before
+  const created=[];
+  for(const mo of months){
+    const { count } = await sb.from('invoice_tracker').select('id',{count:'exact', head:true}).eq('month', mo+'-01');
+    if(count===0){
+      const { data:n, error } = await sb.rpc('invoice_tracker_new_month', { target_month: mo+'-01' });
+      created.push(error ? `<span style="color:var(--red)">${esc(invTrkMonthLabel(mo))}: list could not be created (${esc(error.message)})</span>`
+                         : `${esc(invTrkMonthLabel(mo))} list created (${n||0} clients)`);
+    }
+  }
   const { data:existing } = await sb.from('invoice_tracker').select('*').in('month', months.map(x=>x+'-01'));
   const pool=existing||[];
+  // 2) names learned from earlier saves: name on the invoice -> tracker client
+  let learned=[], canLearn=true;
+  { const { data, error } = await sb.from('invoice_tracker').select('company,client_name,invoice_client').not('invoice_client','is',null).limit(5000);
+    if(error) canLearn=false; else learned=data||[]; }
+  // 3) invoices already in the tracker (any month) - so the same batch is never added twice
+  const keys=[...new Set(found.map(x=>invTrkKey(x.invoice_no)).filter(Boolean))];
+  let already=[];
+  for(let k=0;k<keys.length;k+=150){
+    const { data } = await sb.from('invoice_tracker').select('id,month,company,client_name,invoice_no').in('invoice_no', keys.slice(k,k+150));
+    already=already.concat(data||[]);
+  }
   const rowsOf=(month,company)=>pool.filter(r=>String(r.month).slice(0,7)===month && (!company||r.company===company));
-  const best=(x,month)=>{
-    const cands=rowsOf(month,x.company);
-    const byNo=cands.find(r=>r.invoice_no && invTrkKey(r.invoice_no)===invTrkKey(x.invoice_no));
-    if(byNo) return byNo.id;
-    let top=null, score=0;
-    cands.filter(r=>!r.invoice_no).forEach(r=>{ const s=Math.max(invTrkSimilar(r.client_name,x.client_name), invTrkSimilar(r.client_name,x.site)); if(s>score){score=s; top=r;} });
-    return score>=0.5 ? top.id : '';
+  // Matching order (per invoice):
+  //   invoice no already on a row → a name you picked before (remembered) →
+  //   SITE box in the middle of the invoice (e.g. "ZAHIA MALL SHARJAH") →
+  //   CLIENT name at the top (e.g. "SEDAR DECOR FACTORY LLC") → nothing: you choose (input needed)
+  const sim=invTrkSimilar;
+  const splitLearned=v=>{ const t=String(v||''); return t.includes(' | ') ? t.split(' | ') : ['', t]; };
+  const remembered=(r,x)=>{ const nm=invTrkNormName(r.client_name);
+    return learned.some(l=>{
+      if(l.company!==r.company || invTrkNormName(l.client_name)!==nm) return false;
+      const [ls,lc]=splitLearned(l.invoice_client);
+      if(ls && x.site) return sim(ls,x.site)>=0.9 && (!lc || !x.client_name || sim(lc,x.client_name)>=0.6);
+      if(!ls && !x.site) return sim(lc,x.client_name)>=0.9;
+      return false;
+    }); };
+  const siteS=(r,x)=> x.site ? sim(r.client_name,x.site) : 0;
+  const cliS=(r,x)=> sim(r.client_name,x.client_name);
+  const tier=(r,x)=>{
+    if(r.invoice_no && x.invoice_no && invTrkKey(r.invoice_no)===invTrkKey(x.invoice_no)) return {sc:4, how:'invoice no'};
+    if(r.invoice_no) return {sc:0, how:''};             // a row holding another invoice is never picked automatically
+    if(remembered(r,x)) return {sc:3, how:'remembered'};
+    const st=siteS(r,x); if(st>=0.6) return {sc:1+st, how:'site name'};
+    const ct=cliS(r,x); if(ct>=0.6) return {sc:ct, how:'client name'};
+    return {sc:0, how:''};
   };
-  const optRows=(month,company,sel)=>`<option value="">➕ New row</option>`+rowsOf(month,company).map(r=>
-    `<option value="${r.id}" ${r.id===sel?'selected':''}>${esc(r.company)} ${r.sl_no??''} · ${esc(r.client_name)}${r.invoice_no?' · #'+esc(r.invoice_no):''}</option>`).join('');
+  // candidates for one invoice: site matches win; client name is used only if no row matches the site
+  const candidates=(x,month)=>{
+    const all=rowsOf(month,x.company).map(r=>({r,...tier(r,x)})).filter(o=>o.sc>0);
+    const strong=all.filter(o=>o.sc>=1);
+    return strong.length ? strong : all;
+  };
+  const HOW_LABEL={'invoice no':'matched by invoice no','remembered':'matched - remembered from before','site name':'matched by site name (middle)','client name':'matched by client name (top)'};
+  const optRows=(month,company,sel,x)=>{
+    const rs=rowsOf(month,company).map(r=>({r, s:Math.max(siteS(r,x),cliS(r,x))}));
+    const top=rs.filter(o=>o.s>=0.35).sort((a,b)=>b.s-a.s).slice(0,6);
+    const rest=rs.filter(o=>!top.includes(o)).sort((a,b)=>(a.r.sl_no??1e9)-(b.r.sl_no??1e9));
+    const opt=o=>`<option value="${o.r.id}" ${o.r.id===sel?'selected':''}>${top.includes(o)?'★ ':''}${esc(o.r.company)} ${o.r.sl_no??''} · ${esc(o.r.client_name)}${o.r.invoice_no?' · #'+esc(o.r.invoice_no):''}</option>`;
+    return `<option value="" ${!sel?'selected':''}>⚠ Select tracker row (input needed)</option><option value="__new" ${sel==='__new'?'selected':''}>➕ New row</option>`+
+      (rs.length?'':`<option value="" disabled>(no ${esc(company||'')} clients in ${esc(invTrkMonthLabel(month))})</option>`)+
+      top.map(opt).join('')+(top.length&&rest.length?'<option disabled>──────────</option>':'')+rest.map(opt).join('');
+  };
+  found.forEach(x=>{ x.month=monthOf(x);
+    const dup=already.find(r=>invTrkKey(r.invoice_no)===invTrkKey(x.invoice_no) && (!x.company||r.company===x.company));
+    if(dup && String(dup.month).slice(0,7)!==x.month) x.dup=dup; });
+  // one invoice per row: best matches are placed first
+  const pairs=[];
+  found.forEach((x,i)=>candidates(x,x.month).forEach(o=>pairs.push({i,r:o.r,sc:o.sc,how:o.how})));
+  pairs.sort((a,b)=>b.sc-a.sc);
+  const taken=new Set();
+  found.forEach(x=>{ x.match=''; x.how=''; });
+  pairs.forEach(({i,r,how})=>{ if(!found[i].match && !taken.has(r.id)){ found[i].match=r.id; found[i].how=how; taken.add(r.id); } });
+  const best=(x,month)=>{ const c=candidates(x,month).sort((a,b)=>b.sc-a.sc)[0]; return c ? {id:c.r.id, how:c.how} : {id:'', how:''}; };
+  const cnt=h=>found.filter(x=>x.how===h).length, need=found.filter(x=>!x.match).length;
+  prog.innerHTML += `<div style="margin-top:4px;">${created.length?created.join(' · ')+' · ':''}Matched: <b>${cnt('site name')}</b> by site name, <b>${cnt('client name')}</b> by client name`+
+    `${cnt('invoice no')+cnt('remembered')?`, <b>${cnt('invoice no')+cnt('remembered')}</b> by invoice no / remembered`:''}.`+
+    (need?` <b style="color:var(--amber)">${need} need your input</b> - choose the row (★ = closest names) or ➕ New row.`:'')+
+    (found.some(x=>x.dup)?` <span style="color:var(--amber)">${found.filter(x=>x.dup).length} already in the tracker - left unticked.</span>`:'')+`</div>`;
   const today=invTrkToday();
-  found.forEach(x=>{ x.month=(x.period||(x.invoice_date||'').slice(0,7)||invTrk.month); x.match=best(x,x.month); });
   const body=m.querySelector('#itmReview');
-  body.innerHTML=`<table style="font-size:12px;"><thead><tr><th></th><th>Scan</th><th>Month</th><th>Co.</th><th>Client on invoice</th><th>Tracker row</th><th>Inv. No</th><th>Inv. Date</th><th>Amount</th><th>Status</th><th>Handover</th></tr></thead><tbody>
+  body.innerHTML=`<table style="font-size:12px;"><thead><tr><th></th><th>Scan</th><th>Month</th><th>Co.</th><th>Client (top) · Site (middle)</th><th>Tracker row</th><th>Inv. No</th><th>Inv. Date</th><th>Amount</th><th>Status</th><th>Handover</th></tr></thead><tbody>
   ${found.map((x,i)=>{
     const matchedNo = x.match && pool.find(r=>r.id===x.match)?.invoice_no;
     const warn = x.confidence==='low' ? ' style="background:rgba(255,180,84,0.08)"' : '';
     return `<tr data-i="${i}"${warn}>
-    <td><input type="checkbox" data-f="use" checked></td>
-    <td title="${esc(x.file.name)}" style="max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(x.file.name)}${x.confidence==='low'?' <span style="color:var(--amber)">⚠ check</span>':''}</td>
+    <td><input type="checkbox" data-f="use" ${x.dup?'':'checked'}></td>
+    <td title="${esc(x.file.name)}" style="white-space:nowrap;">${x.pageNo?'p. '+x.pageNo:esc(x.file.name.slice(0,14))}${x.confidence==='low'?' <span style="color:var(--amber)">⚠ check</span>':''}${x.dup?`<div style="color:var(--amber); font-size:10.5px;">already in ${esc(invTrkMonthLabel(String(x.dup.month)))}: ${esc(x.dup.client_name)}</div>`:''}</td>
     <td><input type="month" data-f="month" value="${esc(x.month)}" style="width:128px;"></td>
     <td><select data-f="company">${['',...Object.keys(INVTRK_COMPANIES)].map(c=>`<option value="${c}" ${x.company===c?'selected':''}>${c||'?'}</option>`).join('')}</select></td>
-    <td><input data-f="client_name" value="${esc(x.client_name)}" style="min-width:160px;" title="${esc(x.site||'')}"></td>
-    <td><select data-f="match" style="max-width:230px;">${optRows(x.month,x.company,x.match)}</select>${matchedNo?'<div style="color:var(--amber); font-size:10.5px;">row already has an invoice no - it will be replaced</div>':''}</td>
+    <td><input data-f="client_name" value="${esc(x.site?`${x.client_name} - ${x.site}`:x.client_name)}" style="min-width:180px;" title="Name used if you choose ➕ New row">
+      <div style="font-size:10.5px; color:var(--text-dim); margin-top:2px;">Top: ${esc(x.client_name||'—')}<br>Site: ${esc(x.site||'—')}</div></td>
+    <td><select data-f="match" style="max-width:260px;${x.match?'':' border-color:var(--amber);'}">${optRows(x.month,x.company,x.match,x)}</select>
+      <div data-f-how style="font-size:10.5px; margin-top:2px; color:${x.match?'var(--cyan)':'var(--amber)'};">${x.match?esc(HOW_LABEL[x.how]||''):'input needed'}</div>
+      ${matchedNo?'<div style="color:var(--amber); font-size:10.5px;">row already has an invoice no - it will be replaced</div>':''}</td>
     <td><input data-f="invoice_no" value="${esc(x.invoice_no)}" style="width:90px;"></td>
     <td><input type="date" data-f="invoice_date" value="${esc(x.invoice_date)}"></td>
     <td><input type="number" step="0.01" data-f="amount" value="${x.amount??''}" style="width:105px;"></td>
@@ -5398,9 +5535,13 @@ async function invTrkReviewInvoices(m, found){
   // changing month or company refreshes the row choices
   body.querySelectorAll('tr[data-i]').forEach(tr=>{
     const x=found[+tr.dataset.i];
+    const sel=tr.querySelector('[data-f=match]'), how=tr.querySelector('[data-f-how]');
+    const show=(label)=>{ const v=sel.value; sel.style.borderColor=v?'':'var(--amber)';
+      how.style.color=v?'var(--cyan)':'var(--amber)'; how.textContent=!v?'input needed':v==='__new'?'a new row will be added':(label||'chosen by you'); };
     const refresh=()=>{ const mo=tr.querySelector('[data-f=month]').value, co=tr.querySelector('[data-f=company]').value;
-      tr.querySelector('[data-f=match]').innerHTML=optRows(mo,co,best({...x,company:co},mo)); };
+      const b=best({...x,company:co},mo); sel.innerHTML=optRows(mo,co,b.id,{...x,company:co}); show(HOW_LABEL[b.how]); };
     tr.querySelector('[data-f=month]').onchange=refresh; tr.querySelector('[data-f=company]').onchange=refresh;
+    sel.onchange=()=>show('');
   });
   const save=m.querySelector('#itmSave'); save.style.display='';
   save.onclick=async()=>{
@@ -5410,13 +5551,16 @@ async function invTrkReviewInvoices(m, found){
       const x=found[+tr.dataset.i]; const g=f=>tr.querySelector(`[data-f=${f}]`).value.trim();
       try{
         if(!g('company')) throw new Error('choose the company');
-        if(!g('client_name') && !g('match')) throw new Error('client name is empty');
-        if(g('match') && used.has(g('match'))) throw new Error('two invoices point to the same tracker row - pick “New row” for one');
+        if(!g('match')) throw new Error(`invoice ${g('invoice_no')||''}: choose the tracker row, or ➕ New row`);
+        if(g('match')==='__new' && !g('client_name')) throw new Error('client name is empty');
+        if(g('match')!=='__new' && used.has(g('match'))) throw new Error('two invoices point to the same tracker row - pick “New row” for one');
         prog.textContent=`Saving ${g('client_name')||x.file.name}…`;
         const v={ month:g('month')+'-01', company:g('company'), invoice_no:g('invoice_no')||null, invoice_date:g('invoice_date')||null,
           amount:g('amount')===''?null:Number(g('amount')), status:g('status'), handover_date:g('handover_date')||null };
+        // remembered: next time the same site (or client, when there is no site) finds this row by itself
+        if(canLearn && (x.client_name||x.site)) v.invoice_client = x.site ? `${x.site} | ${x.client_name||''}` : x.client_name;
         let error;
-        if(g('match')){ used.add(g('match')); ({ error } = await sb.from('invoice_tracker').update(v).eq('id', g('match'))); }
+        if(g('match')!=='__new'){ used.add(g('match')); ({ error } = await sb.from('invoice_tracker').update(v).eq('id', g('match'))); }
         else {
           const sl=Math.max(0,...pool.filter(r=>String(r.month).slice(0,7)===g('month')&&r.company===g('company')).map(r=>r.sl_no||0))+1;
           const ins={...v, client_name:g('client_name'), sl_no:sl};
@@ -5424,7 +5568,7 @@ async function invTrkReviewInvoices(m, found){
         }
         if(error) throw error;
         tr.style.opacity=.45; tr.querySelector('[data-f=use]').checked=false; ok++;
-      }catch(e){ errs.push(`${x.file.name}: ${e.message||e}`); }
+      }catch(e){ errs.push(`${x.pageNo?'page '+x.pageNo:x.file.name}: ${e.message||e}`); }
     }
     save.disabled=false;
     prog.innerHTML=`${ok} saved.`+(errs.length?`<div style="color:var(--red)">${errs.map(esc).join('<br>')}</div>`:'');
@@ -5634,778 +5778,6 @@ function invTrkExport(rows){
   });
   const mo=new Date(invTrk.month+'-01T00:00:00');
   XLSX.writeFile(wb, `Invoice Tracker - ${mo.toLocaleDateString('en-GB',{month:'long'})} - ${String(mo.getFullYear()).slice(2)}.xlsx`);
-}
-</script>
-<script>
-/* ============================================================
-   CLIENT COMPLAINTS  (tab id: complaints, functions prefixed cc*)
-   Same layout as Client_Complaint_Tracker.xlsx.
-   Tables: client_complaints (+ new columns), complaint_categories, complaint_sla
-   Setup: client_complaints_setup.sql
-   ============================================================ */
-const CC_STATUSES = [['open','Open'],['in_progress','In Progress'],['on_hold','On Hold'],['closed','Closed']];
-const CC_SATISFIED = ['Yes','No','Pending'];
-const CC_SLA_LABELS = ['On Track','Due Soon','Overdue','Closed - On Time','Closed - Late'];
-const CC_COLS = [ // Excel columns, in the tracker's order
-  ['ref_no','Ref No.'],['date_raised','Date Received'],['client','Client Name'],['site','Project / Site'],
-  ['client_contact_email','Client Contact (Email)'],['email_subject','Email Subject'],['received_by','Received By (Ops Manager)'],
-  ['category','Category'],['description','Complaint Description'],['priority','Priority'],['assigned_to','Assigned To (Action Owner)'],
-  ['date_acknowledged','Date Acknowledged'],['target_close_date','Target Close Date'],['status','Status'],
-  ['resolution_notes','Action Taken / Root Cause'],['resolution_date','Date Closed'],['days','Days Open / To Close'],
-  ['sla','SLA Status'],['client_satisfied','Client Satisfied?'],['remarks','Remarks']
-];
-const CC_REQUIRED = ['date_raised','client','category','description','priority'];
-const cc = { rows:[], lk:null, f:{ from:'', to:'', client:'', manager:'', category:'', status:'', sla:'', q:'' }, charts:[] };
-
-// ---------------------------------------------------------------- small helpers
-function ccE(s){ return (s===null||s===undefined) ? '' : String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
-function ccToday(){ return new Date().toLocaleDateString('en-CA'); }
-function ccDay(s){ if(!s) return null; const [y,m,d]=String(s).slice(0,10).split('-').map(Number); return Date.UTC(y,m-1,d)/86400000; }
-function ccAddDays(s,n){ const t=ccDay(s); if(t==null) return null; return new Date((t+n)*86400000).toISOString().slice(0,10); }
-function ccNorm(s){ return String(s??'').toLowerCase().replace(/&/g,' and ').replace(/[^a-z0-9]+/g,' ').trim(); }
-function ccStatusLabel(v){ if(v==='resolved') return 'Closed'; return (CC_STATUSES.find(s=>s[0]===v)||[null,v||'Open'])[1]; }
-function ccStatusValue(label){
-  const t=ccNorm(label); if(!t) return null;
-  if(t==='resolved'||t==='closed'||t==='close') return 'closed';
-  const hit=CC_STATUSES.find(s=>ccNorm(s[1])===t || s[0].replace('_',' ')===t); return hit?hit[0]:undefined;
-}
-function ccPriorityLabel(v){ return v ? v.charAt(0).toUpperCase()+v.slice(1) : ''; }
-function ccIsClosed(r){ return r.status==='closed' || r.status==='resolved'; }
-function ccParseDate(v){
-  if(v==null||v==='') return null;
-  if(v instanceof Date && !isNaN(v)){
-    const d=new Date(v.getFullYear(), v.getMonth(), v.getDate() + (v.getHours()>=12?1:0));
-    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-  }
-  if(typeof v==='number' && v>20000 && v<80000) return new Date(Math.round((v-25569)*86400000)).toISOString().slice(0,10);
-  const s=String(v).trim(); let m;
-  if((m=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
-  if((m=s.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2}|\d{4})$/))){ const y=m[3].length===2?'20'+m[3]:m[3]; if(+m[2]>=1&&+m[2]<=12&&+m[1]>=1&&+m[1]<=31) return `${y}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`; }
-  if((m=s.match(/^(\d{1,2})[\s\-]([A-Za-z]{3,})[\s\-](\d{2,4})$/))){ const mi=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(m[2].slice(0,3).toLowerCase());
-    if(mi>=0){ const y=m[3].length===2?'20'+m[3]:m[3]; return `${y}-${String(mi+1).padStart(2,'0')}-${m[1].padStart(2,'0')}`; } }
-  return undefined; // present but unreadable
-}
-async function ccLoadScript(src, globalName){
-  if(window[globalName]) return window[globalName];
-  await new Promise((ok,fail)=>{ const s=document.createElement('script'); s.src=src; s.onload=ok; s.onerror=()=>fail(new Error('Could not load '+globalName+' — check your internet connection.')); document.head.appendChild(s); });
-  return window[globalName];
-}
-async function ccFetchAll(build){
-  const out=[]; const size=1000;
-  for(let from=0;;from+=size){
-    const { data, error } = await build().range(from, from+size-1);
-    if(error) throw error;
-    out.push(...(data||[])); if(!data || data.length<size) break;
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------- lookups + rows
-async function ccLoadLookups(){
-  const [cats, sla, clients, sites, people] = await Promise.all([
-    sb.from('complaint_categories').select('*').order('sort_order').order('name'),
-    sb.from('complaint_sla').select('*').order('sort_order'),
-    ccFetchAll(()=>sb.from('clients').select('id, client_name').order('client_name')),
-    ccFetchAll(()=>sb.from('sites').select('id, site_name, site_code, projects(contracts(client_id))').order('site_name')),
-    ccFetchAll(()=>sb.from('org_hierarchy').select('id, full_name, designation, email').order('full_name')),
-  ]);
-  if(cats.error) throw cats.error;
-  if(sla.error) throw sla.error;
-  const lk = { cats:cats.data||[], sla:sla.data||[], clients, sites, people };
-  lk.clientById = Object.fromEntries(clients.map(c=>[c.id,c]));
-  lk.siteById = Object.fromEntries(sites.map(s=>[s.id,{...s, client_id:s.projects?.contracts?.client_id||null}]));
-  lk.personById = Object.fromEntries(people.map(p=>[p.id,p]));
-  lk.slaDays = Object.fromEntries(lk.sla.map(s=>[s.priority, s.sla_days]));
-  lk.priorities = lk.sla.map(s=>s.priority);
-  return lk;
-}
-function ccSlaDaysFor(priority){ const p=priority==='critical'?'high':priority; return cc.lk?.slaDays?.[p]; }
-function ccEnrich(r){
-  const lk=cc.lk, today=ccToday();
-  const site=lk.siteById[r.site_id];
-  const clientId=r.client_id || site?.client_id || null;
-  const target=r.target_close_date || (r.date_raised && ccSlaDaysFor(r.severity)!=null ? ccAddDays(r.date_raised, ccSlaDaysFor(r.severity)) : null);
-  const closed=ccIsClosed(r);
-  const end=r.resolution_date || (closed ? null : today);
-  const days = r.date_raised && end ? ccDay(end)-ccDay(r.date_raised) : null;
-  let sla='';
-  if(r.date_raised && target){
-    if(r.resolution_date) sla = r.resolution_date<=target ? 'Closed - On Time' : 'Closed - Late';
-    else if(closed) sla = 'Closed';
-    else if(today>target) sla='Overdue';
-    else sla = (ccDay(target)-ccDay(today))<=1 ? 'Due Soon' : 'On Track';
-  }
-  return { ...r, _client_id:clientId, _client:lk.clientById[clientId]?.client_name||'', _site:site?.site_name||'',
-    _recv:lk.personById[r.received_by_id]?.full_name||'', _assn:lk.personById[r.assigned_to_id]?.full_name||'',
-    _target:target, _closed:closed, _days:days, _sla:sla };
-}
-
-// ---------------------------------------------------------------- page
-async function renderComplaints(el){
-  try{ cc.lk = await ccLoadLookups(); }
-  catch(e){
-    if(/complaint_categories|complaint_sla|relation|schema cache/i.test(e.message||'')){
-      el.innerHTML=`<div class="panel"><div class="panel-title">Client Complaints — setup needed</div>
-        <p style="color:var(--text-mid); font-size:13px;">Run <b>client_complaints_setup.sql</b> once in Supabase (SQL Editor → New query → paste → Run), then reload this page.</p></div>`;
-      return;
-    }
-    throw e;
-  }
-  const raw = await ccFetchAll(()=>sb.from('client_complaints').select('*').order('date_raised',{ascending:false}).order('created_at',{ascending:false}));
-  cc.rows = raw.map(ccEnrich);
-  const writeOk=canWrite(), f=cc.f, lk=cc.lk;
-  const opt=(v,l,sel)=>`<option value="${ccE(v)}" ${String(sel)===String(v)?'selected':''}>${ccE(l)}</option>`;
-  const usedPeople=[...new Set(cc.rows.flatMap(r=>[r.received_by_id,r.assigned_to_id]).filter(Boolean))].map(id=>lk.personById[id]).filter(Boolean).sort((a,b)=>a.full_name.localeCompare(b.full_name));
-  const usedClients=[...new Set(cc.rows.map(r=>r._client_id).filter(Boolean))].map(id=>lk.clientById[id]).filter(Boolean).sort((a,b)=>a.client_name.localeCompare(b.client_name));
-  const catNames=[...new Set([...lk.cats.map(c=>c.name), ...cc.rows.map(r=>r.category).filter(Boolean)])];
-  el.innerHTML = `
-  <div class="panel">
-    <div class="toolbar"><div class="panel-title" style="margin:0;">Client Complaints</div>
-      <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        ${writeOk?`<button class="btn btn-primary" id="ccAdd">+ Log Complaint</button><button class="btn" id="ccUpload">⬆ Upload Excel</button>`:''}
-        <button class="btn" id="ccTemplate">⬇ Template</button>
-        <button class="btn" id="ccExport">⬇ Export Excel</button>
-        ${isAdmin()?`<button class="btn" id="ccCats" title="Add, rename or retire categories; SLA days per priority">⚙ Categories & SLA</button>`:''}
-      </div></div>
-    <div class="cc-filters">
-      <label>From <input type="date" id="ccFrom" value="${ccE(f.from)}"></label>
-      <label>To <input type="date" id="ccTo" value="${ccE(f.to)}"></label>
-      <select id="ccClient"><option value="">All clients</option>${usedClients.map(c=>opt(c.id,c.client_name,f.client)).join('')}</select>
-      <select id="ccManager"><option value="">All managers</option>${usedPeople.map(p=>opt(p.id,p.full_name,f.manager)).join('')}</select>
-      <select id="ccCategory"><option value="">All categories</option>${catNames.map(c=>opt(c,c,f.category)).join('')}</select>
-      <select id="ccStatus"><option value="">All statuses</option>${opt('__open','Not closed',f.status)}${CC_STATUSES.map(s=>opt(s[0],s[1],f.status)).join('')}</select>
-      <select id="ccSla"><option value="">Any SLA</option>${CC_SLA_LABELS.map(s=>opt(s,s,f.sla)).join('')}</select>
-      <input class="search-box" id="ccSearch" placeholder="Search ref, client, subject…" value="${ccE(f.q)}">
-      <button class="btn" id="ccReset">Reset</button>
-    </div>
-    <div class="grid-4 cc-kpis" id="ccKpis"></div>
-  </div>
-  <div class="cc-charts">
-    <div class="panel"><div class="panel-title">Status</div><div class="cc-chart"><canvas id="ccChStatus"></canvas></div></div>
-    <div class="panel"><div class="panel-title">SLA</div><div class="cc-chart"><canvas id="ccChSla"></canvas></div></div>
-    <div class="panel cc-wide"><div class="panel-title">Monthly trend — received vs closed</div><div class="cc-chart"><canvas id="ccChTrend"></canvas></div></div>
-    <div class="panel"><div class="panel-title">Top clients</div><div class="cc-chart cc-tall"><canvas id="ccChClients"></canvas></div></div>
-    <div class="panel"><div class="panel-title">Top sites</div><div class="cc-chart cc-tall"><canvas id="ccChSites"></canvas></div></div>
-    <div class="panel cc-wide"><div class="panel-title">By Ops Manager (Received By) — open and overdue</div><div class="cc-chart"><canvas id="ccChMgr"></canvas></div></div>
-  </div>
-  <div class="panel">
-    <div class="panel-title" id="ccLogTitle">Complaint log</div>
-    <div style="overflow-x:auto;"><table class="cc-table"><thead><tr>
-      <th>Ref No.</th><th>Received</th><th>Client</th><th>Site</th><th>Category</th><th>Priority</th><th>Received By</th><th>Assigned To</th>
-      <th>Target</th><th>Status</th><th>SLA</th><th style="text-align:right;">Days</th><th></th>
-    </tr></thead><tbody id="ccBody"></tbody></table></div>
-    <p class="hint">Click a chart bar to filter. Target Close Date = Date Received + SLA days for the priority (${lk.sla.map(s=>`${ccPriorityLabel(s.priority)} ${s.sla_days}`).join(' / ')} days) unless typed in. Days = to close, or open so far.</p>
-  </div>`;
-
-  const bind=(id,key,ev='onchange')=>{ document.getElementById(id)[ev]=e=>{ f[key]=e.target.value; ccDraw(); }; };
-  bind('ccFrom','from'); bind('ccTo','to'); bind('ccClient','client'); bind('ccManager','manager'); bind('ccCategory','category');
-  bind('ccStatus','status'); bind('ccSla','sla'); bind('ccSearch','q','oninput');
-  document.getElementById('ccReset').onclick=()=>{ Object.keys(f).forEach(k=>f[k]=''); renderContent(); };
-  document.getElementById('ccTemplate').onclick=()=>ccDownload(null);
-  document.getElementById('ccExport').onclick=()=>ccDownload(cc.shown||cc.rows);
-  if(writeOk){ document.getElementById('ccAdd').onclick=()=>ccOpenForm(null); document.getElementById('ccUpload').onclick=ccUpload; }
-  if(isAdmin()) document.getElementById('ccCats').onclick=ccManageCategories;
-  ccDraw();
-}
-
-function ccFiltered(){
-  const f=cc.f, q=f.q.trim().toLowerCase();
-  return cc.rows.filter(r=>
-    (!f.from || (r.date_raised||'')>=f.from) && (!f.to || (r.date_raised||'')<=f.to) &&
-    (!f.client || r._client_id===f.client) &&
-    (!f.manager || r.received_by_id===f.manager || r.assigned_to_id===f.manager) &&
-    (!f.category || r.category===f.category) &&
-    (!f.status || (f.status==='__open' ? !r._closed : (f.status==='closed' ? r._closed : r.status===f.status))) &&
-    (!f.sla || r._sla===f.sla) &&
-    (!q || [r.ref_no,r._client,r._site,r.email_subject,r.description,r.category,r._recv,r._assn,r.raised_by,r.remarks].join(' ').toLowerCase().includes(q)));
-}
-
-function ccDraw(){
-  const rows=ccFiltered(); cc.shown=rows;
-  // ---- key figures (same as the tracker's Dashboard sheet)
-  const closed=rows.filter(r=>r._closed), open=rows.length-closed.length;
-  const overdue=rows.filter(r=>r._sla==='Overdue').length, dueSoon=rows.filter(r=>r._sla==='Due Soon').length;
-  const onTime=rows.filter(r=>r._sla==='Closed - On Time').length;
-  const closedDays=closed.filter(r=>r._days!=null);
-  const avg=closedDays.length ? closedDays.reduce((a,r)=>a+r._days,0)/closedDays.length : null;
-  const sat=closed.filter(r=>r.client_satisfied==='Yes').length;
-  const pct=(n,d)=>d?Math.round(n/d*100)+'%':'—';
-  const card=(label,value,cls,sub)=>`<div class="stat-card ${cls||''}"><div class="label">${label}</div><div class="value">${value}</div>${sub?`<div class="cc-sub">${sub}</div>`:''}</div>`;
-  document.getElementById('ccKpis').innerHTML =
-    card('Total complaints', rows.length) +
-    card('Open (not closed)', open, open?'warn':'ok') +
-    card('Overdue', overdue, overdue?'crit':'ok', 'open & past target') +
-    card('Due within 1 day', dueSoon, dueSoon?'warn':'') +
-    card('Closure rate', pct(closed.length,rows.length), '', `${closed.length} closed`) +
-    card('Closed on time', pct(onTime,closed.length), '', '% of closed') +
-    card('Avg days to close', avg==null?'—':avg.toFixed(1)) +
-    card('Client satisfied', pct(sat,closed.length), '', '% of closed');
-  // ---- table
-  const writeOk=canWrite();
-  document.getElementById('ccLogTitle').textContent=`Complaint log (${rows.length}${rows.length!==cc.rows.length?' of '+cc.rows.length:''})`;
-  document.getElementById('ccBody').innerHTML = rows.length ? rows.map(r=>`<tr data-id="${r.id}" class="cc-row">
-      <td style="white-space:nowrap;"><b>${ccE(r.ref_no||'')}</b></td><td style="white-space:nowrap;">${fmtDate(r.date_raised)}</td>
-      <td>${ccE(r._client||'—')}</td><td>${ccE(r._site||'—')}</td><td>${ccE(r.category||'—')}</td>
-      <td>${ccPriorityBadge(r.severity)}</td><td>${ccE(r._recv||'—')}</td><td>${ccE(r._assn||'—')}</td>
-      <td style="white-space:nowrap;">${fmtDate(r._target)}</td><td>${ccStatusBadge(r)}</td><td>${ccSlaBadge(r._sla)}</td>
-      <td style="text-align:right;">${r._days??''}</td>
-      <td class="row-actions"><button class="icon-btn" data-view="${r.id}" title="View">👁</button>${writeOk?`<button class="icon-btn" data-edit="${r.id}" title="Edit">✎</button>`:''}${isAdmin()?`<button class="icon-btn" data-del="${r.id}" title="Delete">🗑</button>`:''}</td>
-    </tr>`).join('') : `<tr class="empty-row"><td colspan="13">${cc.rows.length?'No complaints match these filters.':'No complaints logged yet.'+(writeOk?' Use + Log Complaint or ⬆ Upload Excel.':'')}</td></tr>`;
-  const byId=id=>cc.rows.find(r=>r.id===id);
-  document.querySelectorAll('#ccBody [data-view]').forEach(b=>b.onclick=e=>{ e.stopPropagation(); ccView(byId(b.dataset.view)); });
-  document.querySelectorAll('#ccBody [data-edit]').forEach(b=>b.onclick=e=>{ e.stopPropagation(); ccOpenForm(byId(b.dataset.edit)); });
-  document.querySelectorAll('#ccBody [data-del]').forEach(b=>b.onclick=e=>{ e.stopPropagation(); const r=byId(b.dataset.del); deleteRecord('client_complaints', r.id, `complaint ${r.ref_no||''}`); });
-  document.querySelectorAll('#ccBody tr.cc-row').forEach(tr=>tr.onclick=()=>ccView(byId(tr.dataset.id)));
-  ccCharts(rows);
-}
-function ccStatusBadge(r){ const l=ccStatusLabel(r.status); const c=r._closed?'done':r.status==='in_progress'?'progress':r.status==='on_hold'?'cc-hold':'open'; return `<span class="badge ${c}">${ccE(l)}</span>`; }
-function ccPriorityBadge(p){ if(!p) return '—'; const c=(p==='high'||p==='critical')?'open':p==='medium'?'progress':'cc-hold'; return `<span class="badge ${c}">${ccE(ccPriorityLabel(p))}</span>`; }
-function ccSlaBadge(s){ if(!s) return '<span style="color:var(--text-dim)">—</span>'; const c={ 'Overdue':'open','Due Soon':'progress','On Track':'active','Closed - On Time':'done','Closed - Late':'cc-late','Closed':'cc-hold' }[s]||''; return `<span class="badge ${c}">${s==='Overdue'?'⚠ ':''}${ccE(s)}</span>`; }
-
-// ---------------------------------------------------------------- charts (Chart.js, loaded on first use)
-const CC_INK='#93a8c3', CC_GRID='rgba(255,255,255,0.07)', CC_BLUE='#338ced', CC_ORANGE='#e76624', CC_RED='#dc3c3d';
-const CC_SLA_COLORS={ 'On Track':'#0aac23','Due Soon':'#fbb315','Overdue':'#dc3c3d','Closed - On Time':'#338ced','Closed - Late':'#f18a59' };
-async function ccCharts(rows){
-  cc.charts.forEach(c=>{ try{ c.destroy(); }catch(e){} }); cc.charts=[];
-  let Chart;
-  try{ Chart = await ccLoadScript('https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js','Chart'); }
-  catch(e){ document.querySelectorAll('.cc-chart').forEach(d=>d.innerHTML=`<p class="hint">${ccE(e.message)}</p>`); return; }
-  if(cc.shown!==rows || !document.getElementById('ccChStatus')) return; // filters changed while loading
-  Chart.defaults.color=CC_INK; Chart.defaults.font.family="'Inter',sans-serif"; Chart.defaults.font.size=11.5;
-  const count=(keyFn)=>{ const m=new Map(); rows.forEach(r=>{ const k=keyFn(r); if(k) m.set(k,(m.get(k)||0)+1); }); return m; };
-  const scales=(horizontal)=>({
-    x:{ grid:{ color:horizontal?CC_GRID:'transparent' }, border:{ display:false }, ticks:{ precision:0 }, beginAtZero:true },
-    y:{ grid:{ color:horizontal?'transparent':CC_GRID }, border:{ display:false }, ticks:{ precision:0, autoSkip:false }, beginAtZero:true } });
-  const bar=(id, labels, datasets, opts={})=>{
-    const cv=document.getElementById(id); if(!cv) return;
-    const horizontal=!!opts.horizontal;
-    const ch=new Chart(cv, { type:'bar', data:{ labels, datasets:datasets.map(d=>({ borderRadius:4, borderSkipped:false, maxBarThickness:26, categoryPercentage:.7, barPercentage:.9, ...d })) },
-      options:{ indexAxis:horizontal?'y':'x', responsive:true, maintainAspectRatio:false, animation:{ duration:250 },
-        plugins:{ legend:{ display:datasets.length>1, position:'top', align:'end', labels:{ boxWidth:10, boxHeight:10, useBorderRadius:true, borderRadius:2 } },
-                  tooltip:{ backgroundColor:'#0b1424', borderColor:'rgba(94,234,212,.35)', borderWidth:1, padding:10 } },
-        scales:scales(horizontal),
-        onHover:(e,els)=>{ e.native.target.style.cursor = (els.length&&opts.onPick)?'pointer':'default'; },
-        onClick:(e,els)=>{ if(els.length && opts.onPick) opts.onPick(els[0].index); } } });
-    if(!labels.length) ccEmptyChart(cv);
-    cc.charts.push(ch);
-  };
-  const pick=(key,val)=>{ cc.f[key]=val; const map={status:'ccStatus',sla:'ccSla',client:'ccClient',manager:'ccManager',category:'ccCategory'}; const s=document.getElementById(map[key]);
-    if(s){ if(![...s.options].some(o=>o.value===val)) s.add(new Option(val,val)); s.value=val; } ccDraw(); };
-  // status
-  const st=CC_STATUSES.map(s=>[s[1], rows.filter(r=>s[0]==='closed'?r._closed:r.status===s[0]).length]);
-  bar('ccChStatus', st.map(s=>s[0]), [{ label:'Complaints', data:st.map(s=>s[1]), backgroundColor:CC_BLUE }], { onPick:i=>pick('status',CC_STATUSES[i][0]) });
-  // SLA (status colours + labels on the axis, so colour never carries meaning alone)
-  const sl=CC_SLA_LABELS.map(s=>[s, rows.filter(r=>r._sla===s).length]);
-  bar('ccChSla', sl.map(s=>s[0]), [{ label:'Complaints', data:sl.map(s=>s[1]), backgroundColor:sl.map(s=>CC_SLA_COLORS[s[0]]) }], { onPick:i=>pick('sla',CC_SLA_LABELS[i]) });
-  // monthly trend: last 12 months (or the chosen date range, max 24)
-  const endM=(cc.f.to||ccToday()).slice(0,7);
-  let startM=cc.f.from ? cc.f.from.slice(0,7) : null;
-  const months=[]; { let [y,m]=endM.split('-').map(Number); for(let i=0;i<24;i++){ const k=`${y}-${String(m).padStart(2,'0')}`; months.unshift(k); if(startM ? k<=startM : i>=11) break; m--; if(!m){ m=12; y--; } } }
-  const rec=count(r=>(r.date_raised||'').slice(0,7)), clo=count(r=>(r.resolution_date||'').slice(0,7));
-  const mLabel=k=>new Date(k+'-01T00:00:00').toLocaleDateString('en-GB',{month:'short',year:'2-digit'});
-  bar('ccChTrend', months.map(mLabel), [
-    { label:'Received', data:months.map(k=>rec.get(k)||0), backgroundColor:CC_BLUE },
-    { label:'Closed', data:months.map(k=>clo.get(k)||0), backgroundColor:CC_ORANGE } ]);
-  // top clients / sites (top 10, rest folded into "Other")
-  const top=(m,n=10)=>{ const a=[...m.entries()].sort((x,y)=>y[1]-x[1]); const t=a.slice(0,n); const rest=a.slice(n).reduce((s,x)=>s+x[1],0); if(rest) t.push(['Other',rest]); return t; };
-  const tc=top(count(r=>r._client_id)); const tcl=tc.map(([id])=>id==='Other'?'Other':(cc.lk.clientById[id]?.client_name||'?'));
-  bar('ccChClients', tcl, [{ label:'Complaints', data:tc.map(x=>x[1]), backgroundColor:CC_BLUE }], { horizontal:true, onPick:i=>{ if(tc[i][0]!=='Other') pick('client',tc[i][0]); } });
-  const ts=top(count(r=>r._site||null));
-  bar('ccChSites', ts.map(x=>x[0]), [{ label:'Complaints', data:ts.map(x=>x[1]), backgroundColor:CC_BLUE }], { horizontal:true, onPick:i=>{ if(ts[i][0]!=='Other'){ cc.f.q=ts[i][0]; document.getElementById('ccSearch').value=ts[i][0]; ccDraw(); } } });
-  // managers: open + overdue (one axis, two counts)
-  const mg=[...count(r=>r.received_by_id).keys()].map(id=>({ id, name:cc.lk.personById[id]?.full_name||'?',
-    open:rows.filter(r=>r.received_by_id===id&&!r._closed).length, overdue:rows.filter(r=>r.received_by_id===id&&r._sla==='Overdue').length }))
-    .sort((a,b)=>b.open-a.open||a.name.localeCompare(b.name)).slice(0,15);
-  bar('ccChMgr', mg.map(m=>m.name), [
-    { label:'Open', data:mg.map(m=>m.open), backgroundColor:CC_BLUE },
-    { label:'Overdue', data:mg.map(m=>m.overdue), backgroundColor:CC_RED } ], { onPick:i=>pick('manager',mg[i].id) });
-}
-function ccEmptyChart(cv){ const p=document.createElement('div'); p.className='cc-empty'; p.textContent='No data for these filters'; cv.parentElement.appendChild(p); }
-
-// ---------------------------------------------------------------- view / add / edit
-function ccView(r){
-  if(!r) return;
-  resetFormModalButtons();
-  document.getElementById('formTitle').textContent = `Complaint ${r.ref_no||''}`;
-  const line=(l,v)=>`<div class="cc-kv"><span>${l}</span><div>${v||'<span style="color:var(--text-dim)">—</span>'}</div></div>`;
-  document.getElementById('formFields').innerHTML = `
-    ${line('Status', ccStatusBadge(r)+' '+ccSlaBadge(r._sla))}
-    ${line('Date received', fmtDate(r.date_raised))}${line('Client', ccE(r._client))}${line('Project / Site', ccE(r._site))}
-    ${line('Client contact', ccE([r.raised_by, r.client_contact_email].filter(Boolean).join(' · ')))}${line('Email subject', ccE(r.email_subject))}
-    ${line('Received by', ccE(r._recv))}${line('Category', ccE(r.category))}${line('Priority', ccPriorityBadge(r.severity))}
-    ${line('Description', `<div style="white-space:pre-wrap;">${ccE(r.description)}</div>`)}
-    ${line('Assigned to', ccE(r._assn))}${line('Acknowledged', r.date_acknowledged?fmtDate(r.date_acknowledged):'')}
-    ${line('Target close', fmtDate(r._target))}${line('Date closed', r.resolution_date?fmtDate(r.resolution_date):'')}
-    ${line('Days open / to close', r._days??'')}
-    ${line('Action taken / root cause', `<div style="white-space:pre-wrap;">${ccE(r.resolution_notes)}</div>`)}
-    ${line('Client satisfied?', ccE(r.client_satisfied))}${line('Remarks', ccE(r.remarks))}`;
-  document.getElementById('formModal').classList.add('show');
-  const save=document.getElementById('saveForm');
-  if(canWrite()){ save.textContent='Edit'; save.onclick=()=>ccOpenForm(r); }
-  else save.style.display='none';
-  document.getElementById('cancelForm').textContent='Close';
-}
-
-function ccOpenForm(row){
-  resetFormModalButtons();
-  const lk=cc.lk, r=row||{ date_raised:ccToday(), severity:'medium', status:'open', client_satisfied:'Pending' };
-  document.getElementById('formTitle').textContent = row ? `Edit complaint ${row.ref_no||''}` : 'Log client complaint';
-  const opt=(v,l,sel)=>`<option value="${ccE(v)}" ${String(sel??'')===String(v)?'selected':''}>${ccE(l)}</option>`;
-  const people=lk.people.map(p=>opt(p.id, p.full_name+(p.designation?' — '+p.designation:''), null)).join('');
-  const cats=lk.cats.filter(c=>c.is_active || c.name===r.category);
-  const pri=[...lk.priorities]; if(r.severity && !pri.includes(r.severity)) pri.push(r.severity);
-  const clientId=r.client_id || lk.siteById[r.site_id]?.client_id || '';
-  const w=document.getElementById('formFields');
-  w.innerHTML = `
-    ${row?`<p class="hint" style="margin-top:0;">Ref No. <b>${ccE(row.ref_no||'')}</b></p>`:'<p class="hint" style="margin-top:0;">The Ref No. (CC-YYYY-###) is given automatically when you save. * = required</p>'}
-    <div class="cc-form-grid">
-      <div class="field"><label>Date received *</label><input type="date" id="ccf_date" value="${ccE(r.date_raised||'')}"></div>
-      <div class="field"><label>Priority *</label><select id="ccf_pri">${pri.map(p=>opt(p,ccPriorityLabel(p)+(lk.slaDays[p]!=null?` (${lk.slaDays[p]} days)`:''),r.severity)).join('')}</select></div>
-      <div class="field"><label>Client *</label><select id="ccf_client"><option value="">— Select client —</option>${lk.clients.map(c=>opt(c.id,c.client_name,clientId)).join('')}</select></div>
-      <div class="field"><label>Project / Site</label><select id="ccf_site"></select></div>
-      <div class="field"><label>Client contact name</label><input id="ccf_raised" value="${ccE(r.raised_by||'')}"></div>
-      <div class="field"><label>Client contact email</label><input type="email" id="ccf_email" value="${ccE(r.client_contact_email||'')}"></div>
-    </div>
-    <div class="field"><label>Email subject</label><input id="ccf_subject" value="${ccE(r.email_subject||'')}" placeholder="Paste the email subject so the mail can be found in Outlook"></div>
-    <div class="cc-form-grid">
-      <div class="field"><label>Received by (Ops Manager)</label><select id="ccf_recv"><option value="">—</option>${people}</select></div>
-      <div class="field"><label>Category *</label><select id="ccf_cat"><option value="">— Select —</option>${cats.map(c=>opt(c.name,c.name+(c.is_active?'':' (retired)'),r.category)).join('')}</select></div>
-    </div>
-    <div class="field"><label>Complaint description *</label><textarea id="ccf_desc" rows="3">${ccE(r.description||'')}</textarea></div>
-    <div class="cc-form-grid">
-      <div class="field"><label>Assigned to (action owner)</label><select id="ccf_assn"><option value="">—</option>${people}</select></div>
-      <div class="field"><label>Date acknowledged</label><input type="date" id="ccf_ack" value="${ccE(r.date_acknowledged||'')}"></div>
-      <div class="field"><label>Target close date</label><input type="date" id="ccf_target" value="${ccE(r.target_close_date||'')}"><p class="hint" id="ccf_targetHint" style="margin-top:3px;"></p></div>
-      <div class="field"><label>Status</label><select id="ccf_status">${CC_STATUSES.map(s=>opt(s[0],s[1],r.status==='resolved'?'closed':r.status)).join('')}</select></div>
-      <div class="field"><label>Date closed</label><input type="date" id="ccf_closed" value="${ccE(r.resolution_date||'')}"></div>
-      <div class="field"><label>Client satisfied?</label><select id="ccf_sat"><option value="">—</option>${CC_SATISFIED.map(s=>opt(s,s,r.client_satisfied)).join('')}</select></div>
-    </div>
-    <div class="field"><label>Action taken / root cause</label><textarea id="ccf_action" rows="3">${ccE(r.resolution_notes||'')}</textarea></div>
-    <div class="field"><label>Remarks</label><input id="ccf_remarks" value="${ccE(r.remarks||'')}"></div>
-    <div id="ccf_err" style="color:var(--red); font-size:12.5px; min-height:16px;"></div>`;
-  document.querySelector('#formModal .modal').classList.add('cc-modal-wide');
-  const $=id=>document.getElementById(id);
-  $('ccf_recv').value=r.received_by_id||''; $('ccf_assn').value=r.assigned_to_id||'';
-  // sites: those of the chosen client (all sites when no client is chosen)
-  const fillSites=()=>{
-    const cid=$('ccf_client').value, cur=$('ccf_site').value || r.site_id || '';
-    const list=lk.sites.filter(s=>!cid || lk.siteById[s.id].client_id===cid || s.id===cur);
-    $('ccf_site').innerHTML=`<option value="">—</option>`+list.map(s=>opt(s.id, s.site_name+(s.site_code?` [${s.site_code}]`:''), cur)).join('');
-  };
-  fillSites();
-  $('ccf_client').onchange=()=>{ $('ccf_site').value=''; fillSites(); };
-  $('ccf_site').onchange=()=>{ const s=lk.siteById[$('ccf_site').value]; if(s?.client_id && !$('ccf_client').value){ $('ccf_client').value=s.client_id; fillSites(); $('ccf_site').value=s.id; } };
-  // target date follows date + priority until typed in by hand
-  let targetTyped = !!(row && row.target_close_date && row.date_raised && ccSlaDaysFor(row.severity)!=null && row.target_close_date!==ccAddDays(row.date_raised, ccSlaDaysFor(row.severity)));
-  const syncTarget=()=>{
-    const d=$('ccf_date').value, n=ccSlaDaysFor($('ccf_pri').value);
-    if(!targetTyped && d && n!=null) $('ccf_target').value=ccAddDays(d,n);
-    $('ccf_targetHint').textContent = n!=null ? `Default: date received + ${n} days` : '';
-  };
-  $('ccf_target').oninput=()=>{ targetTyped=!!$('ccf_target').value; };
-  $('ccf_date').onchange=syncTarget; $('ccf_pri').onchange=syncTarget; syncTarget();
-  $('ccf_status').onchange=()=>{ if($('ccf_status').value==='closed' && !$('ccf_closed').value) $('ccf_closed').value=ccToday(); };
-  document.getElementById('formModal').classList.add('show');
-  const restore=()=>document.querySelector('#formModal .modal').classList.remove('cc-modal-wide');
-  document.getElementById('cancelForm').onclick=()=>{ document.getElementById('formModal').classList.remove('show'); restore(); };
-
-  document.getElementById('saveForm').onclick = async ()=>{
-    const v=id=>$(id).value.trim()||null;
-    const rec={ date_raised:v('ccf_date'), severity:v('ccf_pri'), client_id:v('ccf_client'), site_id:v('ccf_site'),
-      raised_by:v('ccf_raised'), client_contact_email:v('ccf_email'), email_subject:v('ccf_subject'),
-      received_by_id:v('ccf_recv'), category:v('ccf_cat'), description:v('ccf_desc'), assigned_to_id:v('ccf_assn'),
-      date_acknowledged:v('ccf_ack'), target_close_date:v('ccf_target'), status:v('ccf_status')||'open',
-      resolution_date:v('ccf_closed'), client_satisfied:v('ccf_sat'), resolution_notes:v('ccf_action'), remarks:v('ccf_remarks') };
-    const missing=[['date_raised','Date received'],['client_id','Client'],['category','Category'],['description','Complaint description'],['severity','Priority']].filter(([k])=>!rec[k]).map(x=>x[1]);
-    if(missing.length){ $('ccf_err').textContent='Please fill: '+missing.join(', '); return; }
-    if(rec.status==='closed' && !rec.resolution_date){ $('ccf_err').textContent='Enter the Date closed for a closed complaint.'; return; }
-    if(rec.resolution_date && rec.resolution_date<rec.date_raised){ $('ccf_err').textContent='Date closed is before the date received.'; return; }
-    if(rec.client_contact_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rec.client_contact_email)){ $('ccf_err').textContent='Client contact email does not look right.'; return; }
-    if(row && row.status==='resolved' && rec.status==='closed') rec.status='resolved'; // keep the old value if not changed
-    const btn=document.getElementById('saveForm'); btn.disabled=true; btn.textContent='Saving…';
-    const { error } = row ? await sb.from('client_complaints').update(rec).eq('id', row.id) : await sb.from('client_complaints').insert(rec);
-    btn.disabled=false; btn.textContent='Save';
-    if(error){ $('ccf_err').textContent='Save failed: '+error.message; return; }
-    document.getElementById('formModal').classList.remove('show'); restore(); renderContent();
-  };
-}
-
-// ---------------------------------------------------------------- own modal (wide)
-function ccModal(title, bodyHtml, actionsHtml){
-  let m=document.getElementById('ccModal');
-  if(!m){ m=document.createElement('div'); m.className='modal-backdrop'; m.id='ccModal'; document.body.appendChild(m); }
-  m.innerHTML=`<div class="modal" style="width:1100px; max-width:96vw; max-height:92vh;"><h3>${ccE(title)}</h3><div id="ccmBody">${bodyHtml}</div>
-    <div class="modal-actions">${actionsHtml||''}<button class="btn" id="ccmClose">Close</button></div></div>`;
-  m.classList.add('show');
-  m.querySelector('#ccmClose').onclick=()=>m.classList.remove('show');
-  return m;
-}
-
-// ---------------------------------------------------------------- categories & SLA (admins)
-async function ccManageCategories(){
-  const lk=cc.lk;
-  const used={}; cc.rows.forEach(r=>{ if(r.category) used[r.category]=(used[r.category]||0)+1; });
-  const m=ccModal('Complaint categories & SLA', `
-    <p class="hint" style="margin-top:0;">Add a new category, rename one (every complaint using it is renamed too), or retire it (it stays on old complaints but can't be picked for new ones). A category can only be deleted while no complaint uses it.</p>
-    <div style="display:flex; gap:8px; margin-bottom:12px;"><input id="ccmNew" placeholder="New category name" style="flex:1;"><button class="btn btn-primary" id="ccmAdd">+ Add category</button></div>
-    <div style="max-height:46vh; overflow:auto;"><table><thead><tr><th>Category</th><th>Order</th><th>In use</th><th>Active</th><th></th></tr></thead><tbody>
-    ${lk.cats.map(c=>`<tr data-cat="${c.id}">
-      <td><input data-f="name" value="${ccE(c.name)}" style="width:100%; min-width:200px;"></td>
-      <td><input data-f="sort_order" type="number" value="${c.sort_order}" style="width:70px;"></td>
-      <td>${used[c.name]||0}</td>
-      <td><input data-f="is_active" type="checkbox" ${c.is_active?'checked':''} style="width:auto;"></td>
-      <td class="row-actions"><button class="btn" data-save>Save</button>${used[c.name]?'':'<button class="icon-btn" data-delete title="Delete">🗑</button>'}</td></tr>`).join('')}
-    </tbody></table></div>
-    <div style="border-top:1px solid var(--panel-border); margin-top:16px; padding-top:12px;">
-      <div class="panel-title" style="margin-bottom:8px;">SLA — days to close per priority</div>
-      <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
-        ${lk.sla.map(s=>`<div class="field" style="margin:0;"><label>${ccE(ccPriorityLabel(s.priority))}</label><input type="number" min="0" max="365" data-sla="${ccE(s.priority)}" value="${s.sla_days}" style="width:90px;"></div>`).join('')}
-        <button class="btn" id="ccmSla">Save SLA days</button>
-      </div>
-      <p class="hint">New SLA days apply to complaints saved from now on; existing target dates stay as they are.</p>
-    </div>
-    <div id="ccmMsg" style="font-size:12.5px; margin-top:8px; min-height:16px;"></div>`);
-  const msg=(t,bad)=>{ const e=m.querySelector('#ccmMsg'); e.textContent=t; e.style.color=bad?'var(--red)':'var(--cyan-bright)'; };
-  const dup=(name,id)=>lk.cats.some(c=>c.id!==id && ccNorm(c.name)===ccNorm(name));
-  const after=async(t)=>{ msg(t); cc.lk=await ccLoadLookups(); renderContent(); setTimeout(ccManageCategories, 50); };
-  m.querySelector('#ccmAdd').onclick=async()=>{
-    const name=m.querySelector('#ccmNew').value.trim().replace(/\s+/g,' ');
-    if(!name) return msg('Type the new category name first.',true);
-    if(dup(name)) return msg(`“${name}” already exists.`,true);
-    const order=Math.max(0,...lk.cats.filter(c=>c.sort_order<99).map(c=>c.sort_order))+1;
-    const { error } = await sb.from('complaint_categories').insert({ name, sort_order:order });
-    if(error) return msg('Could not add: '+error.message,true);
-    after(`Added “${name}”.`);
-  };
-  m.querySelector('#ccmNew').onkeydown=e=>{ if(e.key==='Enter') m.querySelector('#ccmAdd').click(); };
-  m.querySelectorAll('tr[data-cat]').forEach(tr=>{
-    const c=lk.cats.find(x=>x.id===tr.dataset.cat);
-    tr.querySelector('[data-save]').onclick=async()=>{
-      const name=tr.querySelector('[data-f=name]').value.trim().replace(/\s+/g,' ');
-      if(!name) return msg('A category needs a name.',true);
-      if(dup(name,c.id)) return msg(`“${name}” already exists.`,true);
-      const upd={ name, sort_order:Number(tr.querySelector('[data-f=sort_order]').value)||0, is_active:tr.querySelector('[data-f=is_active]').checked };
-      if(name!==c.name && used[c.name] && !confirm(`Rename “${c.name}” to “${name}”? ${used[c.name]} complaint(s) will show the new name.`)) return;
-      const { error } = await sb.from('complaint_categories').update(upd).eq('id', c.id);
-      if(error) return msg('Could not save: '+error.message,true);
-      after(`Saved “${name}”.`);
-    };
-    const del=tr.querySelector('[data-delete]');
-    if(del) del.onclick=async()=>{
-      if(!confirm(`Delete the category “${c.name}”?`)) return;
-      const { error } = await sb.from('complaint_categories').delete().eq('id', c.id);
-      if(error) return msg(/foreign key|violates/i.test(error.message)?'This category is used by a complaint — retire it instead.':'Could not delete: '+error.message,true);
-      after(`Deleted “${c.name}”.`);
-    };
-  });
-  m.querySelector('#ccmSla').onclick=async()=>{
-    for(const inp of m.querySelectorAll('[data-sla]')){
-      const n=Number(inp.value); if(!Number.isInteger(n)||n<0||n>365) return msg('SLA days must be a whole number from 0 to 365.',true);
-      const { error } = await sb.from('complaint_sla').update({ sla_days:n }).eq('priority', inp.dataset.sla);
-      if(error) return msg('Could not save SLA: '+error.message,true);
-    }
-    after('SLA days saved.');
-  };
-}
-
-// ---------------------------------------------------------------- Excel template / export (ExcelJS, same layout as the tracker)
-async function ccDownload(rows){
-  const isExport=!!rows;
-  if(isExport && !rows.length){ alert('Nothing to export for these filters.'); return; }
-  const btn=document.getElementById(isExport?'ccExport':'ccTemplate'); const old=btn?.textContent;
-  if(btn){ btn.disabled=true; btn.textContent='Building…'; }
-  try{
-    const ExcelJS=await ccLoadScript('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js','ExcelJS');
-    const wb=await ccBuildWorkbook(ExcelJS, cc.lk, rows, ccToday());
-    const buf=await wb.xlsx.writeBuffer();
-    const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
-    a.download = isExport ? `Client Complaints ${ccToday()}.xlsx` : 'Client Complaints - bulk upload template.xlsx';
-    document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
-  }catch(e){ alert('Could not build the Excel file: '+(e.message||e)); }
-  finally{ if(btn){ btn.disabled=false; btn.textContent=old; } }
-}
-
-async function ccBuildWorkbook(ExcelJS, lk, rows, today){
-  const F='Arial', NAVY='FF1F3864', CREAM='FFFFF8E7', GREY='FFE7E6E6', YEL='FFFFF2CC';
-  const thin={style:'thin',color:{argb:'FFBFBFBF'}}, border={top:thin,left:thin,bottom:thin,right:thin};
-  const wb=new ExcelJS.Workbook(); wb.creator='Ops Command Center'; wb.created=new Date();
-  const ws=wb.addWorksheet('Complaint Log',{ views:[{state:'frozen', xSplit:2, ySplit:4, showGridLines:false}] });
-  const S=rows?wb.addWorksheet('Summary'):null;
-  const L=wb.addWorksheet('Lists'), I=wb.addWorksheet('Instructions');
-  // ---- Lists
-  const people=lk.people.map(p=>p.full_name), cats=lk.cats.filter(c=>c.is_active).map(c=>c.name);
-  const lists=[['Operation Managers',people],['Complaint Category',cats],['Status',CC_STATUSES.map(s=>s[1])],
-    ['Priority',lk.sla.map(s=>ccPriorityLabel(s.priority))],['SLA Days (target to close)',lk.sla.map(s=>s.sla_days)],
-    ['Client Satisfied?',CC_SATISFIED],['Clients',lk.clients.map(c=>c.client_name)],['Sites',lk.sites.map(s=>s.site_name)]];
-  const ref={};
-  lists.forEach(([h,vals],i)=>{
-    const col=i+1, letter=String.fromCharCode(65+i);
-    const hc=L.getCell(1,col); hc.value=h; hc.font={name:F,bold:true,color:{argb:'FFFFFFFF'}}; hc.fill={type:'pattern',pattern:'solid',fgColor:{argb:NAVY}}; hc.alignment={wrapText:true,vertical:'middle'};
-    vals.forEach((v,j)=>{ const c=L.getCell(j+2,col); c.value=v; c.font={name:F,size:10}; });
-    L.getColumn(col).width = i>=6 ? 36 : 24;
-    ref[h]=`Lists!$${letter}$2:$${letter}$${Math.max(2,vals.length+1)}`;
-  });
-  L.getRow(1).height=30;
-  const note=L.getCell('J1'); note.value='Notes'; note.font={name:F,bold:true};
-  ['These lists come from Ops Command Center as of '+today+'. Download a fresh template after managers, clients, sites or categories change.',
-   'Names must match the app exactly (spelling, not capitals). Rows with unknown names are shown to you and not saved.',
-   'New categories are added by an admin in the app (Client Complaints → ⚙ Categories & SLA).',
-   'SLA days are set in the app; they are listed here so the grey columns calculate the same way.'
-  ].forEach((t,i)=>{ const c=L.getCell(i+2,10); c.value=t; c.font={name:F,size:9,italic:true}; });
-  L.getColumn(10).width=95;
-  // ---- Complaint Log
-  const N=Math.max(504, (rows?rows.length:0)+4+100);
-  ws.getCell('A1').value=rows?'CLIENT COMPLAINT TRACKER — EXPORT':'CLIENT COMPLAINT TRACKER — BULK UPLOAD TEMPLATE';
-  ws.getCell('A1').font={name:F,bold:true,size:14,color:{argb:NAVY}};
-  ws.mergeCells('A2:T2');
-  ws.getCell('A2').value = rows
-    ? `Exported ${today} from Ops Command Center (${rows.length} complaint${rows.length>1?'s':''}). You can edit the cream cells and upload this file again: rows are matched by Ref No.`
-    : 'One row per complaint, from row 5. Fill the cream cells (* = required). Grey cells calculate here for reference; the app recalculates them on upload. Leave Ref No. blank for a new complaint; an existing Ref No. updates that complaint.';
-  ws.getCell('A2').font={name:F,italic:true,size:9}; ws.getCell('A2').alignment={wrapText:true,vertical:'top'}; ws.getRow(2).height=28;
-  ws.getCell('A3').value='Legend:'; ws.getCell('A3').font={name:F,bold:true,size:9};
-  [['B3','Input',CREAM],['C3','Auto-calculated',GREY]].forEach(([a,t,c])=>{ const x=ws.getCell(a); x.value=t; x.font={name:F,size:9}; x.fill={type:'pattern',pattern:'solid',fgColor:{argb:c}}; x.border=border; });
-  const widths=[14,13,24,24,26,30,22,20,40,10,22,14,14,13,36,13,12,16,12,24];
-  CC_COLS.forEach(([k,h],i)=>{
-    const c=ws.getCell(4,i+1); c.value=h+(CC_REQUIRED.includes(k)?' *':''); c.font={name:F,bold:true,size:10,color:{argb:'FFFFFFFF'}};
-    c.fill={type:'pattern',pattern:'solid',fgColor:{argb:NAVY}}; c.alignment={wrapText:true,vertical:'middle',horizontal:'center'}; c.border=border;
-    ws.getColumn(i+1).width=widths[i];
-  });
-  ws.getRow(4).height=32;
-  ws.getCell('A4').note='Format CC-YYYY-### (e.g. CC-2026-001). Blank = the app gives the next number.';
-  ws.getCell('M4').note='Optional. Blank = Date Received + SLA days for the Priority (Lists sheet).';
-  const D=v=>v?new Date(v+'T00:00:00Z'):null;
-  const priRange=ref['Priority'], slaRange=ref['SLA Days (target to close)'];
-  for(let r=5;r<=N;r++){
-    const row=ws.getRow(r);
-    for(let c=1;c<=20;c++){
-      const cell=row.getCell(c); cell.font={name:F,size:10}; cell.border=border;
-      cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:(c===17||c===18)?GREY:CREAM}};
-      if([2,12,13,16].includes(c)) cell.numFmt='dd-mmm-yyyy';
-      if([9,15,20].includes(c)) cell.alignment={wrapText:true,vertical:'top'};
-    }
-    const m=`IF(M${r}<>"",M${r},IF(OR(B${r}="",J${r}=""),"",B${r}+IFERROR(INDEX(${slaRange},MATCH(J${r},${priRange},0)),0)))`;
-    const x=rows?rows[r-5]:null;
-    row.getCell(17).value={ formula:`IF(B${r}="","",IF(P${r}<>"",P${r}-B${r},TODAY()-B${r}))`, result: x ? (x._days??'') : '' };
-    row.getCell(17).numFmt='0';
-    row.getCell(18).value={ formula:`IF(${m}="","",IF(P${r}<>"",IF(P${r}<=${m},"Closed - On Time","Closed - Late"),IF(TODAY()>${m},"Overdue",IF(${m}-TODAY()<=1,"Due Soon","On Track"))))`, result: x ? (x._sla||'') : '' };
-    if(x){
-      const vals=[x.ref_no, D(x.date_raised), x._client, x._site, x.client_contact_email, x.email_subject, x._recv, x.category, x.description,
-        ccPriorityLabel(x.severity), x._assn, D(x.date_acknowledged), D(x.target_close_date), ccStatusLabel(x.status), x.resolution_notes,
-        D(x.resolution_date)];
-      vals.forEach((v,i)=>{ if(v!=null && v!=='') row.getCell(i+1).value=v; });
-      if(x.client_satisfied) row.getCell(19).value=x.client_satisfied;
-      if(x.remarks) row.getCell(20).value=x.remarks;
-    }
-  }
-  const list=(col,range,msg)=>{ for(let r=5;r<=N;r++) ws.getCell(`${col}${r}`).dataValidation={ type:'list', allowBlank:true, formulae:[range], showErrorMessage:true, errorStyle:'stop', errorTitle:'Not in list', error:msg }; };
-  list('C',ref['Clients'],'Pick a client from the Lists sheet. New clients are added in the app (Clients tab).');
-  list('D',ref['Sites'],'Pick a site from the Lists sheet. New sites are added in the app (Sites tab).');
-  list('G',ref['Operation Managers'],'Pick a name from the Lists sheet (Org Structure in the app).');
-  list('K',ref['Operation Managers'],'Pick a name from the Lists sheet (Org Structure in the app).');
-  list('H',ref['Complaint Category'],'Pick a category. New categories are added by an admin in the app (⚙ Categories & SLA).');
-  list('J',priRange,'Priority must be one of the list.');
-  list('N',ref['Status'],'Status must be Open, In Progress, On Hold or Closed.');
-  list('S',ref['Client Satisfied?'],'Yes, No or Pending.');
-  for(let r=5;r<=N;r++) for(const col of ['B','L','M','P']) ws.getCell(`${col}${r}`).dataValidation={ type:'date', operator:'greaterThan', allowBlank:true, formulae:[new Date(Date.UTC(2000,0,1))], showErrorMessage:true, error:'Enter a date (dd-mmm-yyyy).' };
-  ws.addConditionalFormatting({ ref:`P5:P${N}`, rules:[{ type:'expression', formulae:['AND($N5="Closed",$P5="")'], style:{ fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFF8CBAD'}} } }] });
-  ws.addConditionalFormatting({ ref:`R5:R${N}`, rules:[{ type:'expression', formulae:['$R5="Overdue"'], style:{ fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFF8CBAD'}}, font:{bold:true,color:{argb:'FF9C0006'}} } }] });
-  ws.autoFilter={ from:'A4', to:`T${N}` };
-  // ---- Instructions
-  I.getCell('A1').value='HOW TO USE THIS FILE'; I.getCell('A1').font={name:F,bold:true,size:13,color:{argb:NAVY}};
-  const steps=[
-    '1. Download a fresh template from Ops Command Center → Complaints → ⬇ Template, so the Lists sheet has the current managers, clients, sites and categories.',
-    '2. Complaint Log sheet: one complaint per row from row 5. Required: Date Received, Client Name, Category, Complaint Description, Priority.',
-    '3. Ref No.: leave blank for a new complaint (the app numbers it CC-YYYY-###). Put an existing Ref No. to update that complaint; blank cells never erase saved data.',
-    '4. Target Close Date: leave blank for Date Received + SLA days of the Priority; type a date to override.',
-    '5. Days Open and SLA Status (grey) are for reference only; the app recalculates them.',
-    '6. Status = Closed needs a Date Closed (the cell turns red if it is missing).',
-    '7. Upload: Complaints → ⬆ Upload Excel → Check file. You see new / updated / rejected rows before anything is saved.',
-    '8. Old Client_Complaint_Tracker.xlsx files can be uploaded as they are (same columns, header on row 4).',
-    '', 'EXAMPLE ROW (format only — this sheet is never uploaded):'];
-  steps.forEach((s,i)=>{ const c=I.getCell(i+3,1); c.value=s; c.font={name:F,size:10,bold:s.startsWith('EXAMPLE')}; });
-  const ex=['CC-2026-001',D('2026-12-14'),lk.clients[0]?.client_name||'Client name',lk.sites[0]?.site_name||'Site name','facility@client.ae','Washroom cleaning missed – Level 2',
-    people[0]||'Ops Manager',cats[0]||'Service Quality','Level 2 washrooms not cleaned during the 2–6 pm shift on 13 Dec.','High',people[1]||people[0]||'Action owner',
-    D('2026-12-14'),null,'In Progress','Supervisor briefed; extra round added to the shift checklist.',null,null,null,'Pending','Client asked for a call on 15 Dec'];
-  const r0=steps.length+3;
-  CC_COLS.forEach(([k,h],i)=>{
-    const hc=I.getCell(r0,i+1); hc.value=h; hc.font={name:F,bold:true,size:9,color:{argb:'FFFFFFFF'}}; hc.fill={type:'pattern',pattern:'solid',fgColor:{argb:NAVY}}; hc.alignment={wrapText:true};
-    const vc=I.getCell(r0+1,i+1); if(ex[i]!=null) vc.value=ex[i]; vc.font={name:F,size:9,italic:true}; vc.alignment={wrapText:true,vertical:'top'};
-    if(ex[i] instanceof Date) vc.numFmt='dd-mmm-yyyy';
-    I.getColumn(i+1).width = i===0 ? 16 : 16;
-  });
-  I.getRow(r0+1).height=60;
-  // ---- Summary (export only)
-  if(S){
-    const closed=rows.filter(r=>r._closed), cd=closed.filter(r=>r._days!=null);
-    const kv=[['Key figures',''],['Total complaints',rows.length],['Open (not closed)',rows.length-closed.length],['Closed',closed.length],
-      ['Overdue',rows.filter(r=>r._sla==='Overdue').length],['Due within 1 day',rows.filter(r=>r._sla==='Due Soon').length],
-      ['Closure rate',rows.length?closed.length/rows.length:0],['Closed on time (% of closed)',closed.length?rows.filter(r=>r._sla==='Closed - On Time').length/closed.length:0],
-      ['Avg days to close',cd.length?Math.round(cd.reduce((a,r)=>a+r._days,0)/cd.length*10)/10:0],
-      ['Client satisfied (% of closed)',closed.length?closed.filter(r=>r.client_satisfied==='Yes').length/closed.length:0]];
-    kv.forEach((x,i)=>{ S.getCell(i+1,1).value=x[0]; S.getCell(i+1,2).value=x[1]; if(/rate|%/.test(x[0])) S.getCell(i+1,2).numFmt='0%'; });
-    const block=(col,title,pairs)=>{ S.getCell(1,col).value=title; S.getCell(1,col+1).value='Count';
-      pairs.forEach(([k,v],i)=>{ S.getCell(i+2,col).value=k; S.getCell(i+2,col+1).value=v; }); S.getColumn(col).width=30; S.getColumn(col+1).width=9; };
-    const tally=fn=>{ const m=new Map(); rows.forEach(r=>{ const k=fn(r)||'(blank)'; m.set(k,(m.get(k)||0)+1); }); return [...m.entries()].sort((a,b)=>b[1]-a[1]); };
-    block(4,'Status',CC_STATUSES.map(s=>[s[1], rows.filter(r=>s[0]==='closed'?r._closed:r.status===s[0]).length]));
-    block(7,'SLA Status',CC_SLA_LABELS.map(s=>[s, rows.filter(r=>r._sla===s).length]));
-    block(10,'Category',tally(r=>r.category));
-    block(13,'Ops Manager (Received By)',tally(r=>r._recv));
-    block(16,'Client',tally(r=>r._client));
-    S.getColumn(1).width=32; S.getColumn(2).width=10;
-    S.eachRow(r=>r.eachCell(c=>{ c.font={name:F,size:10,bold:r.number===1}; }));
-  }
-  return wb;
-}
-
-// ---------------------------------------------------------------- Excel upload
-function ccHeaderKey(h){
-  const t=ccNorm(String(h??'').replace(/\*/g,''));
-  if(!t) return null;
-  if(/^sla/.test(t) || /^days/.test(t)) return null;
-  if(/^ref/.test(t)) return 'ref_no';
-  if(/date received|^received date|^date$/.test(t)) return 'date_raised';
-  if(/client satisf|satisfied/.test(t)) return 'client_satisfied';
-  if(/contact/.test(t)) return 'client_contact_email';
-  if(/client/.test(t)) return 'client';
-  if(/project|site/.test(t)) return 'site';
-  if(/subject/.test(t)) return 'email_subject';
-  if(/received by|ops manager/.test(t)) return 'received_by';
-  if(/categor/.test(t)) return 'category';
-  if(/description|complaint details/.test(t)) return 'description';
-  if(/priority|severity/.test(t)) return 'priority';
-  if(/assigned|action owner/.test(t)) return 'assigned_to';
-  if(/acknowledg/.test(t)) return 'date_acknowledged';
-  if(/target/.test(t)) return 'target_close_date';
-  if(/^status/.test(t)) return 'status';
-  if(/action taken|root cause/.test(t)) return 'resolution_notes';
-  if(/date closed|closed date|closure date/.test(t)) return 'resolution_date';
-  if(/remark|note/.test(t)) return 'remarks';
-  return null;
-}
-function ccParseWorkbook(wb){
-  const out=[], skipped=[];
-  wb.SheetNames.forEach(name=>{
-    if(/instruction|^lists?$|dashboard|summary|help/i.test(name.trim())){ return; }
-    const aoa=XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1, raw:true, defval:null});
-    const hi=aoa.slice(0,12).findIndex(r=>{ const k=(r||[]).map(ccHeaderKey); return k.includes('description') && k.includes('client'); });
-    if(hi<0){ if(aoa.some(r=>(r||[]).some(c=>c!=null&&c!==''))) skipped.push(name); return; }
-    const keys=(aoa[hi]||[]).map(ccHeaderKey);
-    aoa.slice(hi+1).forEach((r,i)=>{
-      const o={}; keys.forEach((k,j)=>{ if(k && (o[k]==null||o[k]==='')) o[k]=(r||[])[j]; });
-      Object.keys(o).forEach(k=>{ if(typeof o[k]==='string'){ o[k]=o[k].trim(); if(o[k]==='') o[k]=null; } });
-      if(!['ref_no','date_raised','client','description','category'].some(k=>o[k]!=null && o[k]!=='')) return;
-      if(/^example/i.test(String(o.ref_no||''))) return;
-      out.push({ sheet:name, rowNum:hi+i+2, o });
-    });
-  });
-  return { rows:out, skipped };
-}
-// Turn parsed rows into inserts / updates / rejections. Pure: lk = lookups, existing = current complaints.
-function ccPlanUpload(parsed, lk, existing){
-  const byName=(list,fn)=>{ const m=new Map(); list.forEach(x=>{ const k=ccNorm(fn(x)); if(k && !m.has(k)) m.set(k,x); }); return m; };
-  const clientsBy=byName(lk.clients,c=>c.client_name), peopleBy=byName(lk.people,p=>p.full_name);
-  const sitesBy=byName(lk.sites,s=>s.site_name); lk.sites.forEach(s=>{ const k=ccNorm(s.site_code); if(k && !sitesBy.has(k)) sitesBy.set(k,s); });
-  const catsBy=new Map(lk.cats.map(c=>[ccNorm(c.name),c]));
-  const exByRef=new Map(existing.filter(r=>r.ref_no).map(r=>[String(r.ref_no).toUpperCase(),r]));
-  const descKey=s=>ccNorm(s).slice(0,80);
-  const seenRefs=new Set(), seenIds=new Map();
-  return parsed.map(({sheet,rowNum,o})=>{
-    const errs=[], warns=[], rec={};
-    const ref=o.ref_no!=null ? String(o.ref_no).trim().toUpperCase() : '';
-    if(ref){ if(seenRefs.has(ref)) errs.push(`Ref No. ${ref} appears twice in the file`); seenRefs.add(ref); }
-    for(const k of ['date_raised','date_acknowledged','target_close_date','resolution_date']){
-      if(o[k]==null) continue; const d=ccParseDate(o[k]);
-      if(d===undefined) errs.push(`${CC_COLS.find(c=>c[0]===k)[1]} “${o[k]}” is not a date`); else if(d) rec[k]=d;
-    }
-    if(o.client!=null){ const c=clientsBy.get(ccNorm(o.client)); if(c) rec.client_id=c.id; else errs.push(`Client “${o.client}” is not in the Clients list`); }
-    if(o.site!=null){ const s=sitesBy.get(ccNorm(o.site)); if(s){ rec.site_id=s.id; const sc=lk.siteById[s.id]?.client_id;
-        if(!rec.client_id && o.client==null && sc) rec.client_id=sc;
-        else if(sc && rec.client_id && sc!==rec.client_id) warns.push('site belongs to another client'); }
-      else errs.push(`Site “${o.site}” is not in the Sites list`); }
-    for(const [k,col] of [['received_by','received_by_id'],['assigned_to','assigned_to_id']]){
-      if(o[k]==null) continue; const p=peopleBy.get(ccNorm(o[k])); if(p) rec[col]=p.id; else errs.push(`“${o[k]}” is not in Org Structure`);
-    }
-    if(o.category!=null){ const c=catsBy.get(ccNorm(o.category)); if(!c) errs.push(`Category “${o.category}” does not exist (an admin can add it)`);
-      else { rec.category=c.name; if(!c.is_active) warns.push(`category “${c.name}” is retired`); } }
-    if(o.priority!=null){ const p=ccNorm(o.priority); if(lk.priorities.includes(p)||p==='critical') rec.severity=p; else errs.push(`Priority “${o.priority}” must be ${lk.priorities.map(ccPriorityLabel).join(' / ')}`); }
-    if(o.status!=null){ const s=ccStatusValue(o.status); if(s) rec.status=s; else errs.push(`Status “${o.status}” must be Open / In Progress / On Hold / Closed`); }
-    if(o.client_satisfied!=null){ const s=CC_SATISFIED.find(x=>ccNorm(x)===ccNorm(o.client_satisfied)); if(s) rec.client_satisfied=s; else errs.push(`Client Satisfied “${o.client_satisfied}” must be Yes / No / Pending`); }
-    for(const k of ['client_contact_email','email_subject','description','resolution_notes','remarks']) if(o[k]!=null) rec[k]=String(o[k]).trim();
-    if(o.client_contact_email!=null && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rec.client_contact_email)) warns.push('contact email looks wrong');
-    // existing complaint? by Ref No., else same date + client + description
-    let match=ref ? exByRef.get(ref) : null;
-    if(!ref && rec.date_raised && rec.client_id && rec.description)
-      match=existing.find(e=>e.date_raised===rec.date_raised && (e.client_id||lk.siteById[e.site_id]?.client_id)===rec.client_id && descKey(e.description)===descKey(rec.description)) || null;
-    if(match){ if(seenIds.has(match.id)) errs.push(`same complaint as ${seenIds.get(match.id)} — keep one row per complaint`); else seenIds.set(match.id, `${sheet} row ${rowNum}`); }
-    if(!match){
-      const miss=[['date_raised','Date Received'],['client_id','Client Name'],['category','Category'],['description','Complaint Description'],['severity','Priority']]
-        .filter(([k])=>!rec[k] && !errs.some(e=>e.toLowerCase().includes(k==='client_id'?'client':k==='severity'?'priority':k.split('_')[0]))).map(x=>x[1]);
-      if(miss.length) errs.push('missing '+miss.join(', '));
-      if(ref) rec.ref_no=ref;
-    }
-    const status=rec.status || match?.status || 'open';
-    const closedDate=rec.resolution_date || match?.resolution_date;
-    if((status==='closed'||status==='resolved') && !closedDate) warns.push('Closed without Date Closed');
-    const start=rec.date_raised||match?.date_raised; if(closedDate && start && closedDate<start) errs.push('Date Closed is before Date Received');
-    return { sheet, rowNum, ref: ref || match?.ref_no || '', action: errs.length ? 'reject' : (match ? 'update' : 'insert'), id:match?.id||null, rec, errs, warns,
-      show:{ date:rec.date_raised||match?.date_raised||'', client:o.client ?? (lk.clientById[rec.client_id]?.client_name||''), category:rec.category||o.category||'', status:ccStatusLabel(status) } };
-  });
-}
-
-function ccUpload(){
-  const m=ccModal('Upload complaints (Excel)', `
-    <p class="hint" style="margin-top:0;">Use the <b>⬇ Template</b> (or an export, or your old Client_Complaint_Tracker.xlsx). Rows with a Ref No. that already exists update that complaint (empty cells never erase saved data); rows without one are added and numbered.
-      Client, site, manager and category names must match the app. Nothing is saved until you press Import.</p>
-    <div class="field"><label>Excel file</label><input type="file" id="ccuFile" accept=".xlsx,.xlsm,.xls"></div>
-    <div id="ccuMsg" style="font-size:12.5px; color:var(--text-mid); margin:8px 0;"></div><div id="ccuReview"></div>`,
-    `<button class="btn btn-primary" id="ccuCheck">Check file</button><button class="btn btn-primary" id="ccuGo" style="display:none;">Import</button>`);
-  let plan=null;
-  const msg=m.querySelector('#ccuMsg');
-  m.querySelector('#ccuFile').onchange=()=>{ plan=null; m.querySelector('#ccuGo').style.display='none'; m.querySelector('#ccuReview').innerHTML=''; msg.textContent=''; };
-  m.querySelector('#ccuCheck').onclick=async()=>{
-    const file=m.querySelector('#ccuFile').files[0];
-    if(!file){ msg.textContent='Choose a file first.'; return; }
-    try{
-      msg.textContent='Reading…';
-      const wb=XLSX.read(await file.arrayBuffer(),{type:'array', cellDates:true});
-      const { rows, skipped } = ccParseWorkbook(wb);
-      if(!rows.length){ msg.innerHTML='<span style="color:var(--red)">No complaint rows found. The header row needs “Client Name” and “Complaint Description” columns.</span>'; return; }
-      cc.lk=await ccLoadLookups();
-      const existing=await ccFetchAll(()=>sb.from('client_complaints').select('id, ref_no, date_raised, client_id, site_id, description, status, resolution_date'));
-      plan=ccPlanUpload(rows, cc.lk, existing);
-      const n=a=>plan.filter(p=>p.action===a).length;
-      msg.innerHTML=`<b>${rows.length}</b> rows read: <b style="color:var(--cyan-bright)">${n('insert')} new</b>, <b>${n('update')} update</b>, <b style="color:${n('reject')?'var(--red)':'inherit'}">${n('reject')} rejected</b>.`+
-        (n('reject')?' Rejected rows are not saved — fix them in the file and upload again (already-imported rows will update, not duplicate).':'')+
-        (skipped.length?`<div>Sheets skipped (no complaint header): ${skipped.map(ccE).join(', ')}</div>`:'');
-      const icon={insert:'➕',update:'↻',reject:'✖'};
-      m.querySelector('#ccuReview').innerHTML=`<div style="max-height:46vh; overflow:auto;"><table style="font-size:11.5px;"><thead><tr><th></th><th>Row</th><th>Ref No.</th><th>Date</th><th>Client</th><th>Category</th><th>Status</th><th>Notes</th></tr></thead><tbody>${
-        plan.map(p=>`<tr style="${p.action==='reject'?'background:rgba(255,107,129,0.07)':''}"><td title="${p.action}">${icon[p.action]}</td><td>${ccE(p.sheet)} ${p.rowNum}</td><td>${ccE(p.ref||'(new)')}</td>
-          <td style="white-space:nowrap;">${p.show.date?fmtDate(p.show.date):''}</td><td>${ccE(p.show.client)}</td><td>${ccE(p.show.category)}</td><td>${ccE(p.show.status)}</td>
-          <td>${p.errs.map(e=>`<div style="color:var(--red)">${ccE(e)}</div>`).join('')}${p.warns.map(w=>`<div style="color:var(--amber)">⚠ ${ccE(w)}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`;
-      const ok=n('insert')+n('update');
-      const go=m.querySelector('#ccuGo'); go.style.display=ok?'':'none'; go.textContent=`Import ${ok} row${ok>1?'s':''}`;
-    }catch(e){ msg.innerHTML=`<span style="color:var(--red)">Could not read the file: ${ccE(e.message||e)}</span>`; }
-  };
-  m.querySelector('#ccuGo').onclick=async()=>{
-    if(!plan) return; const go=m.querySelector('#ccuGo'); go.disabled=true;
-    const ins=plan.filter(p=>p.action==='insert'), upd=plan.filter(p=>p.action==='update');
-    let done=0; const errs=[];
-    const insertOne=async p=>{ const { error } = await sb.from('client_complaints').insert(p.rec); if(error) errs.push(`${p.sheet} row ${p.rowNum}: ${error.message}`); else done++; };
-    for(let i=0;i<ins.length;i+=100){
-      const batch=ins.slice(i,i+100);
-      const { error } = await sb.from('client_complaints').insert(batch.map(p=>p.rec));
-      if(error){ for(const p of batch) await insertOne(p); } else done+=batch.length;   // retry one by one to find the bad row
-      msg.textContent=`Saving… ${done} / ${ins.length+upd.length}`;
-    }
-    for(const p of upd){
-      const { error } = await sb.from('client_complaints').update(p.rec).eq('id', p.id);
-      if(error) errs.push(`${p.sheet} row ${p.rowNum}: ${error.message}`); else done++;
-      if(done%20===0) msg.textContent=`Saving… ${done} / ${ins.length+upd.length}`;
-    }
-    go.style.display='none'; plan=null;
-    msg.innerHTML=`<b>Done:</b> ${done} of ${ins.length+upd.length} rows saved.`+(errs.length?`<div style="color:var(--red)">${errs.slice(0,10).map(ccE).join('<br>')}</div>`:'');
-    renderContent();
-  };
 }
 </script>
 </body>
