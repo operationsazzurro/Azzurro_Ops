@@ -5338,12 +5338,14 @@ async function invTrkEdit(row){
     const w=document.getElementById('formFields');
     Object.entries(existing).forEach(([k,val])=>{ const i=w.querySelector(`[data-k="${k}"]`); if(i) i.value=val; });
     await invTrkClientDropdown(w);
+  } else {
+    await invTrkClientDropdown(document.getElementById('formFields'), row);
   }
 }
 
 // Add form: Client name = dropdown of the invoice site names of the chosen company.
 // Picking a site fills Sl. No, Manager and Submission; "Other" lets you type a new name.
-async function invTrkClientDropdown(w){
+async function invTrkClientDropdown(w, row){
   const input=w.querySelector('[data-k="client_name"]'), coSel=w.querySelector('[data-k="company"]');
   if(!input || !coSel) return;
   // site list: latest row of every site up to the month being viewed (this month's list first)
@@ -5352,7 +5354,9 @@ async function invTrkClientDropdown(w){
     .gte('month', since.toISOString().slice(0,7)+'-01').lte('month', invTrk.month+'-01').order('month',{ascending:false});
   const sites=new Map();
   [...(invTrk.rows||[]), ...(data||[])].forEach(r=>{ const k=r.company+'|'+invTrkNormName(r.client_name); if(!sites.has(k)) sites.set(k,r); });
-  const taken=new Set((invTrk.rows||[]).map(r=>r.company+'|'+invTrkNormName(r.client_name)));
+  // sites already in this month (the row being edited doesn't count)
+  const taken=new Set((invTrk.rows||[]).filter(r=>!row||r.id!==row.id).map(r=>r.company+'|'+invTrkNormName(r.client_name)));
+  if(row && row.client_name){ const k=row.company+'|'+invTrkNormName(row.client_name); if(!sites.has(k)) sites.set(k,row); }
   const sel=document.createElement('select'); sel.dataset.k='client_name';
   const typed=document.createElement('input'); typed.type='text'; typed.placeholder='Type the new site / client name'; typed.style.marginTop='6px'; typed.style.display='none';
   const note=document.createElement('div'); note.className='hint'; note.style.marginTop='4px';
@@ -5362,6 +5366,8 @@ async function invTrkClientDropdown(w){
     sel.innerHTML=`<option value="">— choose the site —</option>`+list.map(r=>`<option value="${esc(r.client_name).replace(/"/g,'&quot;')}">${r.sl_no!=null?r.sl_no+'. ':''}${esc(r.client_name)}${taken.has(co+'|'+invTrkNormName(r.client_name))?' (already in this month)':''}</option>`).join('')+
       `<option value="__other">➕ Other - type a new name</option>`;
     note.textContent=list.length?'':`No ${co} sites in the tracker yet - choose “Other” or upload the site list.`;
+    // editing: keep the row's own site selected
+    if(row && row.client_name && co===row.company){ const o=[...sel.options].find(o=>invTrkNormName(o.value)===invTrkNormName(row.client_name)); if(o) sel.value=o.value; }
   };
   const pick=()=>{
     const other=sel.value==='__other';
@@ -5374,10 +5380,10 @@ async function invTrkClientDropdown(w){
     set('sl_no', r.sl_no); set('manager', r.manager); if(r.project_id) set('project_label', invTrkProjName(r.project_id));
     const sub=w.querySelector('[data-k="submission_mode"]');
     if(sub && r.submission_mode){ if(![...sub.options].some(o=>o.value===r.submission_mode)) sub.add(new Option(r.submission_mode, r.submission_mode)); sub.value=r.submission_mode; }
-    note.textContent=taken.has(coSel.value+'|'+invTrkNormName(sel.value)) ? 'This site already has a row in this month - usually you edit that row (✎) instead of adding another.' : '';
+    note.textContent=taken.has(coSel.value+'|'+invTrkNormName(sel.value)) ? (row ? 'This site already has its own row in this month - it would then appear twice.' : 'This site already has a row in this month - usually you edit that row (✎) instead of adding another.') : '';
   };
   input.replaceWith(sel); sel.after(typed); typed.after(note);
-  fill(); sel.onchange=pick; coSel.addEventListener('change',()=>{ fill(); pick(); });
+  fill(); sel.onchange=pick; coSel.addEventListener('change',()=>{ fill(); if(sel.value) pick(); });
 }
 
 // ---------------------------------------------------------------- scans -> page images
