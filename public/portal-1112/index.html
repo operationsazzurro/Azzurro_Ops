@@ -1860,163 +1860,165 @@ async function renderStaff(el){
   if(s) s.oninput = (e)=>{ const q=e.target.value.toLowerCase(); document.querySelectorAll('#tbl tbody tr').forEach(tr=>{ tr.style.display = tr.textContent.toLowerCase().includes(q)?'':'none'; }); };
 }
 
+// ============================================================
+// INVOICE & WCR - one row per PROJECT per month.
+// Stored as before (one record per site, all sites of a project kept in step), so the
+// Timesheet/WCR reminder emails keep working. Invoice status comes from the Invoice Tracker
+// (sites linked to the project with 🔗 Project mapping) and is read-only here.
+// ============================================================
+const WCR_STATUS_OPTIONS = ['Not Submitted', 'Submitted to Coordinator', 'Verified - Shared to Accounts'];
+const WCR_RANK = { 'Not Submitted':0, 'Submitted to Coordinator':1, 'Verified - Shared to Accounts':2 };
+function wcrMonthLabel(m){ return m ? new Date(String(m).slice(0,7)+'-01T00:00:00').toLocaleDateString('en-GB',{month:'short',year:'numeric'}) : '—'; }
+function wcrProjLabel(p){ return p ? (p.project_name||'Unnamed project')+(p.project_code?` [${p.project_code}]`:'') : ''; }
+// combine the site records of one project + month
+function wcrGroups(records){
+  const map=new Map();
+  records.forEach(r=>{
+    const p=r.sites?.projects||null, month=String(r.billing_month||'').slice(0,7);
+    const key=(p?.id||('site:'+r.site_id))+'|'+month;
+    if(!map.has(key)) map.set(key,{ key, month, project:p, projectId:p?.id||null, rows:[], sites:[] });
+    const g=map.get(key); g.rows.push(r); if(r.sites?.site_name) g.sites.push(r.sites.site_name);
+  });
+  const agg=(g,field,upd)=>{
+    const vals=g.rows.map(r=>r[field]||'Not Submitted');
+    const low=vals.reduce((a,b)=>WCR_RANK[b]<WCR_RANK[a]?b:a, vals[0]);
+    const updated=g.rows.map(r=>r[upd]).filter(Boolean).sort().pop();
+    return { value:low, mixed:new Set(vals).size>1, done:vals.filter(v=>v==='Verified - Shared to Accounts').length, total:vals.length, updated };
+  };
+  return [...map.values()].map(g=>{
+    const req=g.project?.submission_requirement || 'timesheet_only';
+    return { ...g, req, needTs:req!=='not_required', needWcr:req==='timesheet_and_wcr',
+      ts:agg(g,'timesheet_status','timesheet_status_updated_at'), wcr:agg(g,'wcr_status','wcr_status_updated_at'),
+      remarks:[...new Set(g.rows.map(r=>(r.remarks||'').trim()).filter(Boolean))].join(' · '),
+      manager:g.project?.org_hierarchy?.full_name || 'Unassigned',
+      name:g.project ? wcrProjLabel(g.project) : `(no project) ${g.sites[0]||''}` };
+  }).sort((a,b)=> b.month.localeCompare(a.month) || a.name.localeCompare(b.name));
+}
+// invoice tracker rows linked to these projects, by project + month
+async function wcrTrackerInvoices(projectIds, months){
+  const out={ map:new Map(), error:null };
+  if(!projectIds.length || !months.length) return out;
+  const { data, error } = await sb.from('invoice_tracker').select('project_id, month, company, client_name, invoice_no, status')
+    .in('project_id', projectIds).in('month', months.map(m=>m+'-01'));
+  if(error){ out.error=error.message; return out; }
+  (data||[]).forEach(r=>{ const k=r.project_id+'|'+String(r.month).slice(0,7); if(!out.map.has(k)) out.map.set(k,[]); out.map.get(k).push(r); });
+  return out;
+}
+function wcrInvoiceCell(list, trackerErr){
+  if(trackerErr) return `<span style="color:var(--text-dim); font-size:11.5px;" title="${esc(trackerErr)}">Invoice Tracker not linked yet</span>`;
+  if(!list || !list.length) return `<span style="color:var(--text-dim); font-size:11.5px;">No tracker site linked</span>`;
+  return list.map(r=>`<div style="margin:2px 0; white-space:nowrap;" title="${esc(r.client_name)}">${esc(r.company)} ${r.invoice_no?'#'+esc(r.invoice_no):'<span style="color:var(--text-dim)">no inv.</span>'} ${invTrkBadge(r.status)}</div>`).join('');
+}
+function wcrInvoiceText(list){ return (list||[]).map(r=>`${r.company} ${r.invoice_no?'#'+r.invoice_no:'(no invoice)'} - ${r.status||'Not Received from Accounts'} (${r.client_name})`).join('\n'); }
+
 async function renderInvoices(el){
-  const { data, error } = await sb.from('invoice_wcr_submissions').select('*, sites(site_name, site_incharge_id, projects(project_name, project_manager_id, submission_requirement, org_hierarchy(full_name)))').order('billing_month',{ascending:false});
+  const { data, error } = await sb.from('invoice_wcr_submissions')
+    .select('*, sites(id, site_name, project_id, projects(id, project_name, project_code, project_manager_id, submission_requirement, org_hierarchy(full_name)))')
+    .order('billing_month',{ascending:false});
   if(error) throw error;
-  const rows = data||[];
-  const writeOk = canWrite();
-  el.innerHTML = `<div class="panel"><div class="toolbar"><div class="panel-title" style="margin:0;">Invoice & WCR Submissions (${rows.length})</div>
+  const groups=wcrGroups(data||[]);
+  const inv=await wcrTrackerInvoices([...new Set(groups.map(g=>g.projectId).filter(Boolean))], [...new Set(groups.map(g=>g.month))]);
+  const writeOk=canWrite();
+  const fmtUpd=ts=>ts?new Date(ts).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}):'';
+  const badgeCls=s=>s==='Verified - Shared to Accounts'?'done':s==='Submitted to Coordinator'?'progress':'open';
+  const stCell=(need,a)=> !need ? `<span style="color:var(--text-dim); font-size:11.5px;">Not required</span>`
+    : `<span class="badge ${badgeCls(a.value)}">${esc(a.value)}</span>${a.mixed?`<div style="font-size:10.5px; color:var(--amber); margin-top:3px;">${a.done} of ${a.total} sites verified</div>`:''}${a.updated?`<div style="font-size:10.5px; color:var(--text-dim); margin-top:3px;">Updated ${fmtUpd(a.updated)}</div>`:''}`;
+  el.innerHTML = `<div class="panel"><div class="toolbar"><div class="panel-title" style="margin:0;">Invoice & WCR Submissions (${groups.length})</div>
     <div style="display:flex; gap:8px; flex-wrap:wrap;">
       <input class="search-box" id="tblSearch" placeholder="Search...">
       <button class="btn" id="exportInvoiceBtn">⬇ Export Excel</button>
       ${writeOk?'<button class="btn" id="importBtn">⬆ Import CSV</button><button class="btn btn-primary" id="addBtn">+ Add Entry</button>':''}
     </div></div>
-    <p class="hint" style="margin-bottom:12px;">Each project's Submission Requirement (Timesheet not required, Timesheet only, or Timesheet & WCR) is set from Contracts → Managers & Submission Requirements, applying to every site under that project. The assigned Site Manager gets a daily reminder email until their site's required submission(s) for the month are marked Verified.</p>
-    <div style="overflow-x:auto;"><table><thead><tr><th>Site</th><th>Manager</th><th>Billing Month</th><th>Timesheet Status</th><th>WCR Status</th><th>Invoice Status</th><th>Invoice Date</th><th>Amount</th>${writeOk?'<th></th>':''}</tr></thead>
-    <tbody>${rows.length? rows.map((r,i)=>{
-      const mgr = r.sites?.projects?.org_hierarchy?.full_name || 'Unassigned';
-      const submissionReq = r.sites?.projects?.submission_requirement || 'timesheet_only';
-      const requiresTimesheet = submissionReq !== 'not_required';
-      const requiresWcr = submissionReq === 'timesheet_and_wcr';
-      const fmtUpdated = (ts)=> ts ? new Date(ts).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : '';
-      const tsUpdated = fmtUpdated(r.timesheet_status_updated_at);
-      const wcrUpdated = fmtUpdated(r.wcr_status_updated_at);
-      const invUpdated = fmtUpdated(r.invoice_status_updated_at);
-      const statusBadgeClass = (s)=> s==='Verified - Shared to Accounts'?'done':s==='Submitted to Coordinator'?'progress':'open';
-      const timesheetBadge = !requiresTimesheet
-        ? `<span style="color:var(--text-dim); font-size:11.5px;">Not required</span>`
-        : (r.timesheet_status
-          ? `<span class="badge ${statusBadgeClass(r.timesheet_status)}">${esc(r.timesheet_status)}</span>`
-          : `<span class="badge open">Not Submitted</span>`);
-      const wcrBadge = !requiresWcr
-        ? `<span style="color:var(--text-dim); font-size:11.5px;">Not required</span>`
-        : (r.wcr_status
-          ? `<span class="badge ${statusBadgeClass(r.wcr_status)}">${esc(r.wcr_status)}</span>`
-          : `<span class="badge open">Not Submitted</span>`);
-      const invBadge = r.invoice_status
-        ? `<span class="badge ${(r.invoice_status==='Returned to Finance'||r.invoice_status==='Invoice not received')?'open':r.invoice_status==='Acknowledgement submitted to Finance'?'done':'progress'}">${esc(r.invoice_status)}</span>`
-        : `<span class="badge ${r.invoice_submitted?'done':'open'}">${r.invoice_submitted?'Yes':'Pending'}</span>`;
-      return `<tr>
-        <td>${esc(r.sites?.site_name||'—')}</td>
-        <td>${esc(mgr)}</td>
-        <td>${r.billing_month ? new Date(r.billing_month).toLocaleDateString('en-GB',{month:'short',year:'numeric'}) : '—'}</td>
-        <td>${timesheetBadge}${tsUpdated&&requiresTimesheet?`<div style="font-size:10.5px; color:var(--text-dim); margin-top:3px;">Updated ${tsUpdated}</div>`:''}</td>
-        <td>${wcrBadge}${wcrUpdated&&requiresWcr?`<div style="font-size:10.5px; color:var(--text-dim); margin-top:3px;">Updated ${wcrUpdated}</div>`:''}</td>
-        <td>${invBadge}${invUpdated?`<div style="font-size:10.5px; color:var(--text-dim); margin-top:3px;">Updated ${invUpdated}</div>`:''}</td>
-        <td>${fmtDate(r.invoice_submission_date)}</td>
-        <td>${r.invoice_amount?('AED '+r.invoice_amount):'—'}</td>
-        ${writeOk?`<td><button class="icon-btn" data-edit-idx="${i}" title="Edit">✎</button>${isAdmin()?`<button class="icon-btn" data-delete-id="${r.id}" data-delete-label="entry for ${esc(r.sites?.site_name||'this site')}" title="Delete">🗑</button>`:''}</td>`:''}
-      </tr>`;
-    }).join('')
-      : `<tr class="empty-row"><td colspan="${writeOk?9:8}">No entries yet.</td></tr>`}</tbody></table></div></div>`;
+    <p class="hint" style="margin-bottom:12px;">One row per project per month. Each project's Submission Requirement (Timesheet not required, Timesheet only, or Timesheet & WCR) is set from Contracts → Managers & Submission Requirements. The status you set applies to every site of the project, and each Site Manager keeps getting the daily reminder until it is Verified. <b>Invoice Status</b> comes from the Invoice Tracker (link sites to projects there with 🔗 Project mapping).</p>
+    ${inv.error?`<p class="hint" style="color:var(--amber); margin-top:0;">Invoice status can't be shown yet: run <b>invoice_tracker_update_all.sql</b> in Supabase, then link sites with 🔗 Project mapping in the Invoice Tracker.</p>`:''}
+    <div style="overflow-x:auto;"><table><thead><tr><th>Project</th><th>Manager</th><th>Billing Month</th><th>Timesheet Status</th><th>WCR Status</th><th>Invoice Status (Invoice Tracker)</th><th>Remarks</th>${writeOk?'<th></th>':''}</tr></thead>
+    <tbody>${groups.length ? groups.map((g,i)=>`<tr>
+        <td><div>${esc(g.name)}</div><div style="font-size:10.5px; color:var(--text-dim);" title="${esc(g.sites.join(', '))}">${g.sites.length} site${g.sites.length===1?'':'s'}${g.sites.length?': '+esc(g.sites.slice(0,3).join(', '))+(g.sites.length>3?'…':''):''}</div></td>
+        <td>${esc(g.manager)}</td>
+        <td>${wcrMonthLabel(g.month)}</td>
+        <td>${stCell(g.needTs,g.ts)}</td>
+        <td>${stCell(g.needWcr,g.wcr)}</td>
+        <td>${g.projectId?wcrInvoiceCell(inv.map.get(g.projectId+'|'+g.month), inv.error):'<span style="color:var(--text-dim); font-size:11.5px;">Site has no project</span>'}</td>
+        <td style="max-width:220px; font-size:12px; color:var(--text-mid);">${esc(g.remarks)}</td>
+        ${writeOk?`<td style="white-space:nowrap;"><button class="icon-btn" data-edit-idx="${i}" title="Edit">✎</button>${isAdmin()?`<button class="icon-btn" data-delete-idx="${i}" title="Delete">🗑</button>`:''}</td>`:''}
+      </tr>`).join('') : `<tr class="empty-row"><td colspan="${writeOk?8:7}">No entries yet.</td></tr>`}</tbody></table></div></div>`;
 
-  const STATUS_OPTIONS = ['Not Submitted', 'Submitted to Coordinator', 'Verified - Shared to Accounts'];
-  const INVOICE_STATUS_OPTIONS = [
-    'Invoice not received', 'Invoice received', 'Submitted to Manager', 'Acknowledgement submitted to Finance',
-    'Submitted via Email/Portal', 'Returned to Finance'
-  ];
-  const invFields = [
-    {k:'site_id',l:'Site',type:'site-search'},{k:'billing_month',l:'Billing month',type:'month'},
-    {k:'timesheet_status',l:'Timesheet Status',type:'select',options:STATUS_OPTIONS},
-    {k:'wcr_status',l:'WCR Status (if this site requires it)',type:'select',options:STATUS_OPTIONS},
-    {k:'invoice_submission_date',l:'Invoice Date',type:'date'},{k:'invoice_amount',l:'Invoice amount',type:'number'},
-    {k:'invoice_status',l:'Invoice Status',type:'select',options:INVOICE_STATUS_OPTIONS},
-    {k:'remarks',l:'Remarks'}
-  ];
-  document.getElementById('tblSearch').oninput = (e)=>{
-    const q = e.target.value.toLowerCase();
-    el.querySelectorAll('table tbody tr').forEach(tr=>{
-      tr.style.display = tr.textContent.toLowerCase().includes(q) ? '' : 'none';
-    });
-  };
-  document.getElementById('exportInvoiceBtn').onclick = exportInvoiceReport;
-  if(isAdmin()){
-    el.querySelectorAll('[data-delete-id]').forEach(btn=>{
-      btn.onclick = ()=> deleteRecord('invoice_wcr_submissions', btn.dataset.deleteId, btn.dataset.deleteLabel);
-    });
-  }
+  document.getElementById('tblSearch').oninput=(e)=>{ const q=e.target.value.toLowerCase();
+    el.querySelectorAll('table tbody tr').forEach(tr=>{ tr.style.display=tr.textContent.toLowerCase().includes(q)?'':'none'; }); };
+  document.getElementById('exportInvoiceBtn').onclick=exportInvoiceReport;
+  if(isAdmin()) el.querySelectorAll('[data-delete-idx]').forEach(btn=>{ btn.onclick=async()=>{
+    const g=groups[+btn.dataset.deleteIdx];
+    if(!confirm(`Delete the ${wcrMonthLabel(g.month)} entry for ${g.name} (${g.rows.length} site record(s))? This cannot be undone.`)) return;
+    const { error } = await sb.from('invoice_wcr_submissions').delete().in('id', g.rows.map(r=>r.id));
+    if(error) alert('Could not delete: '+error.message); else renderContent(); }; });
   if(!writeOk) return;
-  document.getElementById('importBtn').onclick = async ()=>{ openBulkImport('invoice_wcr_submissions', invFields, 'Invoice & WCR (site_id must be a valid site UUID)', await sitesReferenceForImport()); };
-  document.getElementById('addBtn').onclick = ()=> openForm('Invoice / WCR Entry', invFields, async(values)=>{
-    if(values.invoice_amount!=='') values.invoice_amount=Number(values.invoice_amount); else delete values.invoice_amount;
-    if(values.invoice_status==='') values.invoice_status = null;
-    // "Not Required" is a display-only locked state, not a real workflow status the DB's
-    // check constraint knows about (it only allows Not Submitted / Submitted to Coordinator /
-    // Verified - Shared to Accounts) — store null instead. The table and reports already
-    // derive "Not required" independently from the project's submission_requirement, so
-    // nothing downstream needs this literal string persisted.
-    if(values.wcr_status==='' || values.wcr_status==='Not Required') values.wcr_status = null;
-    if(values.timesheet_status==='' || values.timesheet_status==='Not Required') values.timesheet_status = null;
-    if(values.billing_month && values.billing_month.length===7) values.billing_month += '-01';
-    if(values.invoice_submission_date==='') values.invoice_submission_date = null;
-    const { error } = await sb.from('invoice_wcr_submissions').insert(values);
-    if(error) alert('Save failed: '+error.message); else renderContent();
-  });
-  el.querySelectorAll('[data-edit-idx]').forEach(btn=>{
-    btn.onclick = ()=>{
-      const row = rows[Number(btn.dataset.editIdx)];
-      openForm('Invoice / WCR Entry', invFields, async(values)=>{
-        if(values.invoice_amount!=='') values.invoice_amount=Number(values.invoice_amount); else delete values.invoice_amount;
-        if(values.invoice_status==='') values.invoice_status = null;
-        if(values.wcr_status==='' || values.wcr_status==='Not Required') values.wcr_status = null;
-        if(values.timesheet_status==='' || values.timesheet_status==='Not Required') values.timesheet_status = null;
-        if(values.billing_month && values.billing_month.length===7) values.billing_month += '-01';
-        if(values.invoice_submission_date==='') values.invoice_submission_date = null;
-        const { error } = await sb.from('invoice_wcr_submissions').update(values).eq('id', row.id);
-        if(error) alert('Update failed: '+error.message); else renderContent();
-      }, row);
-    };
-  });
+  // CSV import stays per site (site_id = site UUID)
+  const importFields=[{k:'site_id',l:'Site',type:'site-search'},{k:'billing_month',l:'Billing month',type:'month'},
+    {k:'timesheet_status',l:'Timesheet Status',type:'select',options:WCR_STATUS_OPTIONS},{k:'wcr_status',l:'WCR Status',type:'select',options:WCR_STATUS_OPTIONS},{k:'remarks',l:'Remarks'}];
+  document.getElementById('importBtn').onclick=async()=>{ openBulkImport('invoice_wcr_submissions', importFields, 'Invoice & WCR (one line per site; site_id must be a valid site UUID)', await sitesReferenceForImport()); };
+  document.getElementById('addBtn').onclick=()=>wcrOpenForm(null);
+  el.querySelectorAll('[data-edit-idx]').forEach(btn=>{ btn.onclick=()=>wcrOpenForm(groups[+btn.dataset.editIdx]); });
+}
+
+async function wcrOpenForm(group){
+  const { data:projects, error } = await sb.from('projects').select('id, project_name, project_code, submission_requirement, sites(id, site_name)').order('project_name');
+  if(error){ alert('Could not load projects: '+error.message); return; }
+  const seen={};
+  const list=(projects||[]).filter(p=>(p.sites||[]).length || (group && group.projectId===p.id)).map(p=>{ let label=wcrProjLabel(p); if(seen[label]) label+=` (${++seen[label]})`; else seen[label]=1; return {...p,label}; });
+  if(!list.length){ alert('No project has sites yet - add sites to a project first (Sites tab).'); return; }
+  const fields=[{k:'project',l:'Project',type:'select',options:list.map(p=>p.label)},{k:'billing_month',l:'Billing month',type:'month'},
+    {k:'timesheet_status',l:'Timesheet Status',type:'select',options:WCR_STATUS_OPTIONS},{k:'wcr_status',l:'WCR Status (if this project requires it)',type:'select',options:WCR_STATUS_OPTIONS},
+    {k:'remarks',l:'Remarks'}];
+  const existing = group ? { project:(list.find(p=>p.id===group.projectId)||{}).label, billing_month:group.month,
+    timesheet_status:group.ts.value, wcr_status:group.wcr.value, remarks:group.remarks } : null;
+  await openForm('Invoice / WCR Entry (per project)', fields, async(values)=>{
+    const p=list.find(x=>x.label===values.project);
+    if(!p){ alert('Choose the project.'); return; }
+    if(!values.billing_month){ alert('Choose the billing month.'); return; }
+    if(group && group.projectId && p.id!==group.projectId){ alert('To move this entry to another project, delete it and add it again.'); return; }
+    const month=String(values.billing_month).slice(0,7)+'-01';
+    const req=p.submission_requirement||'timesheet_only';
+    const payload={ billing_month:month,
+      timesheet_status: req==='not_required' ? null : (values.timesheet_status||null),
+      wcr_status: req==='timesheet_and_wcr' ? (values.wcr_status||null) : null,
+      remarks: values.remarks ? values.remarks : null };
+    const siteIds=(p.sites||[]).map(x=>x.id);
+    // existing records of this project + month (and, when editing, the group's own records)
+    const { data:have, error:e1 } = siteIds.length ? await sb.from('invoice_wcr_submissions').select('id, site_id').in('site_id', siteIds).eq('billing_month', month) : { data:[] };
+    if(e1){ alert('Save failed: '+e1.message); return; }
+    const ids=new Set((have||[]).map(r=>r.id)); if(group) group.rows.forEach(r=>ids.add(r.id));
+    const covered=new Set((have||[]).map(r=>r.site_id)); if(group && group.month===month.slice(0,7)) group.rows.forEach(r=>covered.add(r.site_id));
+    if(ids.size){ const { error:e2 } = await sb.from('invoice_wcr_submissions').update(payload).in('id',[...ids]); if(e2){ alert('Save failed: '+e2.message); return; } }
+    const add=siteIds.filter(id=>!covered.has(id)).map(site_id=>({ site_id, ...payload }));
+    if(add.length){ const { error:e3 } = await sb.from('invoice_wcr_submissions').insert(add); if(e3){ alert('Save failed: '+e3.message); return; } }
+    renderContent();
+  }, existing);
 }
 
 async function exportInvoiceReport(){
-  const btn = document.getElementById('exportInvoiceBtn');
-  const originalText = btn.textContent;
-  btn.disabled = true; btn.textContent = 'Building report…';
+  const btn=document.getElementById('exportInvoiceBtn');
+  const originalText=btn.textContent; btn.disabled=true; btn.textContent='Building report…';
   try{
-    if(typeof XLSX === 'undefined'){
-      alert('The Excel export library failed to load — check your internet connection and try again.');
-      return;
-    }
-    const { data, error } = await sb.from('invoice_wcr_submissions').select(`
-      billing_month, invoice_amount, invoice_status, invoice_submitted, invoice_submission_date, invoice_status_updated_at,
-      wcr_status, wcr_submitted, wcr_status_updated_at, timesheet_status, timesheet_status_updated_at, remarks,
-      sites(site_name, projects(project_name, project_manager_id, submission_requirement, org_hierarchy(full_name)))
-    `).order('billing_month', { ascending: false });
+    if(typeof XLSX==='undefined'){ alert('The Excel export library failed to load — check your internet connection and try again.'); return; }
+    const { data, error } = await sb.from('invoice_wcr_submissions')
+      .select('*, sites(id, site_name, project_id, projects(id, project_name, project_code, project_manager_id, submission_requirement, org_hierarchy(full_name)))')
+      .order('billing_month',{ascending:false});
     if(error) throw error;
-
-    const rows = (data||[]).map(r=>{
-      const submissionReq = r.sites?.projects?.submission_requirement || 'timesheet_only';
-      const requiresTimesheet = submissionReq !== 'not_required';
-      const requiresWcr = submissionReq === 'timesheet_and_wcr';
-      return {
-        'Project Name': r.sites?.projects?.project_name || '—',
-        'Site Name': r.sites?.site_name || '—',
-        'Manager Name': r.sites?.projects?.org_hierarchy?.full_name || 'Unassigned',
-        'Billing Month': r.billing_month ? new Date(r.billing_month).toLocaleDateString('en-GB',{month:'short',year:'numeric'}) : '',
-        'Timesheet Required': requiresTimesheet ? 'Yes' : 'No',
-        'Timesheet Status': requiresTimesheet ? (r.timesheet_status || 'Not Submitted') : 'N/A',
-        'Timesheet Status Updated': requiresTimesheet ? (r.timesheet_status_updated_at ? new Date(r.timesheet_status_updated_at).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '') : '',
-        'WCR Required': requiresWcr ? 'Yes' : 'No',
-        'WCR Status': requiresWcr ? (r.wcr_status || (r.wcr_submitted ? 'Submitted to Coordinator' : 'Not Submitted')) : 'N/A',
-        'WCR Status Updated': requiresWcr ? (r.wcr_status_updated_at ? new Date(r.wcr_status_updated_at).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '') : '',
-        'Invoice Status': r.invoice_status || (r.invoice_submitted ? 'Invoice received' : ''),
-        'Invoice Status Updated': r.invoice_status_updated_at ? new Date(r.invoice_status_updated_at).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}) : '',
-        'Invoice Date': r.invoice_submission_date ? fmtDate(r.invoice_submission_date) : '',
-        'Invoice Value': r.invoice_amount || '',
-        'Remarks': r.remarks || '',
-      };
-    });
-
-    const wb = XLSX.utils.book_new();
-    const sheet = XLSX.utils.json_to_sheet(rows);
+    const groups=wcrGroups(data||[]);
+    const inv=await wcrTrackerInvoices([...new Set(groups.map(g=>g.projectId).filter(Boolean))], [...new Set(groups.map(g=>g.month))]);
+    const fmt=ts=>ts?new Date(ts).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+    const rows=groups.map(g=>({
+      'Project Name': g.name, 'Sites': g.sites.join(', '), 'Manager Name': g.manager, 'Billing Month': wcrMonthLabel(g.month),
+      'Timesheet Required': g.needTs?'Yes':'No', 'Timesheet Status': g.needTs?(g.ts.value+(g.ts.mixed?` (${g.ts.done} of ${g.ts.total} sites verified)`:'')):'N/A', 'Timesheet Status Updated': g.needTs?fmt(g.ts.updated):'',
+      'WCR Required': g.needWcr?'Yes':'No', 'WCR Status': g.needWcr?(g.wcr.value+(g.wcr.mixed?` (${g.wcr.done} of ${g.wcr.total} sites verified)`:'')):'N/A', 'WCR Status Updated': g.needWcr?fmt(g.wcr.updated):'',
+      'Invoice Status (Invoice Tracker)': g.projectId ? (inv.error ? '' : wcrInvoiceText(inv.map.get(g.projectId+'|'+g.month))) : '',
+      'Remarks': g.remarks }));
+    const wb=XLSX.utils.book_new(); const sheet=XLSX.utils.json_to_sheet(rows);
+    sheet['!cols']=[{wch:40},{wch:40},{wch:18},{wch:12},{wch:10},{wch:30},{wch:20},{wch:10},{wch:30},{wch:20},{wch:60},{wch:30}];
     XLSX.utils.book_append_sheet(wb, sheet, 'Invoice & WCR');
     XLSX.writeFile(wb, `Invoice_WCR_Report_${new Date().toISOString().slice(0,10)}.xlsx`);
-  }catch(e){
-    alert('Could not build report: ' + (e.message || e));
-  }finally{
-    btn.disabled = false; btn.textContent = originalText;
-  }
+  }catch(e){ alert('Could not build report: '+(e.message||e)); }
+  finally{ btn.disabled=false; btn.textContent=originalText; }
 }
 
 
@@ -5056,6 +5058,26 @@ const INVTRK_STATUSES = [
   'Acknowledgement Received','Acknowledgment submitted to finance','Returned to Finance','Not Applicable'
 ];
 const INVTRK_ACK = 'Acknowledgement Received', INVTRK_FIN = 'Acknowledgment submitted to finance';
+const INVTRK_EARLY = ['Not Received from Accounts','Received from Accounts','Submitted to Area Manager','Submitted to Client'];
+// each status and the date that goes with it
+const INVTRK_STATUS_DATE = { 'Submitted to Area Manager':['handover_date','Handover date'],
+  'Acknowledgement Received':['ack_received_date','Ack received date'], 'Acknowledgment submitted to finance':['ack_submitted_date','Ack to Finance date'] };
+// Portal / Soft submissions need no client acknowledgement ("Hard / Soft" still does)
+function invTrkNoAck(sub){ const t=String(sub||''); return /soft|portal/i.test(t) && !/hard/i.test(t); }
+// status a scanned invoice gets: a row already further along keeps its status
+function invTrkScanStatus(row){
+  if(row && row.status && !INVTRK_EARLY.includes(row.status)) return row.status;
+  return invTrkNoAck(row && row.submission_mode) ? INVTRK_FIN : 'Submitted to Area Manager';
+}
+// once invoice details are entered for a Portal / Soft site: straight to "submitted to finance", both ack dates filled
+function invTrkApplyNoAck(v, sub){
+  if(!invTrkNoAck(sub)) return v;
+  const hasInvoice = (v.invoice_no!=null && v.invoice_no!=='') || (v.amount!=null && v.amount!=='');
+  if(!hasInvoice || (v.status && !INVTRK_EARLY.includes(v.status))) return v;
+  const d = v.handover_date || invTrkToday();
+  v.status = INVTRK_FIN; v.ack_received_date = v.ack_received_date || d; v.ack_submitted_date = v.ack_submitted_date || d;
+  return v;
+}
 const invTrk = { month:null, company:'', manager:'', submission:'', status:'', q:'', rows:[], selected:new Set() };
 
 function invTrkToday(){ const d=new Date(); return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10); }
@@ -5163,7 +5185,8 @@ async function renderInvoiceTracker(el){
         <button class="btn btn-primary" id="itScanAck">✅ Scan acknowledgements</button>
         <button class="btn" id="itAdd">+ Add</button>
         <button class="btn" id="itUpload">⬆ Upload Excel</button>
-        <button class="btn" id="itSites" title="Upload the updated site list - applied to every month from the month you choose">🏢 Upload site list</button>`:''}
+        <button class="btn" id="itSites" title="Upload the updated site list - applied to every month from the month you choose">🏢 Upload site list</button>
+        <button class="btn" id="itProjects" title="Link each tracker site to a Project (used by Invoice & WCR)">🔗 Project mapping</button>`:''}
         <button class="btn" id="itTemplate">Template</button>
         <button class="btn" id="itExport">⬇ Export Excel</button>
       </div></div>
@@ -5174,7 +5197,7 @@ async function renderInvoiceTracker(el){
       <select id="itSubmission" style="width:auto;"><option value="">All submissions</option>${[...new Set(invTrk.rows.map(r=>(r.submission_mode||'').trim()).filter(Boolean))].sort().map(x=>`<option ${invTrk.submission===x?'selected':''}>${esc(x)}</option>`).join('')}</select>
       <select id="itStatus" style="width:auto;"><option value="">All statuses</option>${INVTRK_STATUSES.map(s=>`<option ${invTrk.status===s?'selected':''}>${esc(s)}</option>`).join('')}</select>
       <input class="search-box" id="itSearch" placeholder="Search client / invoice no..." value="${esc(invTrk.q)}">
-      ${writeOk?`<button class="btn" id="itFinance" disabled>Submit to Finance (0)</button>
+      ${writeOk?`<button class="btn" id="itFinance" disabled>Change status (0)</button>
       <button class="btn" id="itNewMonth" title="Copy last month's client list into this month">New month list</button>`:''}
     </div>
     ${invTrk.prefilled?`<p class="hint" style="margin:0 0 10px; color:var(--cyan);">✓ ${invTrk.prefilled} client row(s) prefilled from the previous month.</p>`:''}
@@ -5215,8 +5238,8 @@ async function renderInvoiceTracker(el){
   };
   const updFinanceBtn = ()=>{
     const b=document.getElementById('itFinance'); if(!b) return;
-    const n=invTrk.rows.filter(r=>invTrk.selected.has(r.id)&&r.status!==INVTRK_FIN).length;
-    b.textContent=`Submit to Finance (${n})`; b.disabled=!n;
+    const n=invTrk.rows.filter(r=>invTrk.selected.has(r.id)).length;
+    b.textContent=`Change status (${n})`; b.disabled=!n;
   };
   const bindRows = ()=>{
     el.querySelectorAll('[data-sel]').forEach(cb=>cb.onchange=()=>{ cb.checked?invTrk.selected.add(cb.dataset.sel):invTrk.selected.delete(cb.dataset.sel); updFinanceBtn(); });
@@ -5239,17 +5262,10 @@ async function renderInvoiceTracker(el){
   document.getElementById('itAdd').onclick = ()=>invTrkEdit(null);
   document.getElementById('itUpload').onclick = invTrkUploadExcel;
   document.getElementById('itSites').onclick = invTrkUploadSites;
+  document.getElementById('itProjects').onclick = invTrkProjectMapping;
   document.getElementById('itScanInv').onclick = ()=>invTrkScan('invoice');
   document.getElementById('itScanAck').onclick = ()=>invTrkScan('ack');
-  document.getElementById('itFinance').onclick = async ()=>{
-    const ids=invTrk.rows.filter(r=>invTrk.selected.has(r.id)&&r.status!==INVTRK_FIN).map(r=>r.id);
-    const notAck=invTrk.rows.filter(r=>ids.includes(r.id)&&r.status!==INVTRK_ACK).length;
-    const date=prompt(`Mark ${ids.length} row(s) as "${INVTRK_FIN}".${notAck?`\n(${notAck} of them have no acknowledgement scanned yet.)`:''}\n\nDate given to Finance (YYYY-MM-DD):`, invTrkToday());
-    if(date===null) return;
-    const d=invTrkParseDate(date); if(!d){ alert('Please enter a date like 2026-10-05'); return; }
-    const { error } = await sb.from('invoice_tracker').update({ status:INVTRK_FIN, ack_submitted_date:d }).in('id', ids);
-    if(error) alert('Update failed: '+error.message); else { invTrk.selected.clear(); renderContent(); }
-  };
+  document.getElementById('itFinance').onclick = ()=>invTrkBulkStatus(invTrk.rows.filter(r=>invTrk.selected.has(r.id)));
   document.getElementById('itNewMonth').onclick = async ()=>{
     if(!confirm(`Copy the client list of the previous month into ${invTrkMonthLabel(invTrk.month)}?\nNew rows start as "Not Received from Accounts". Clients already in this month are skipped.`)) return;
     const { data:n, error } = await sb.rpc('invoice_tracker_new_month', { target_month: invTrk.month+'-01' });
@@ -5285,8 +5301,11 @@ async function invTrkEdit(row){
   await openForm('Invoice Tracker Row', invTrkFields(), async(values)=>{
     const v=invTrkClean(values);
     if(!v.client_name){ alert('Client name is required.'); return; }
+    if(v.status==='Submitted to Area Manager' && !v.handover_date) v.handover_date=invTrkToday();
     if(v.status===INVTRK_FIN && !v.ack_submitted_date) v.ack_submitted_date=invTrkToday();
+    if(v.status===INVTRK_FIN && !v.ack_received_date && invTrkNoAck(v.submission_mode)) v.ack_received_date=v.ack_submitted_date;
     if(v.status===INVTRK_ACK && !v.ack_received_date) v.ack_received_date=invTrkToday();
+    invTrkApplyNoAck(v, v.submission_mode);
     const q = row ? sb.from('invoice_tracker').update(v).eq('id', row.id) : sb.from('invoice_tracker').insert(v);
     const { error } = await q;
     if(error) alert('Save failed: '+error.message); else renderContent();
@@ -5312,6 +5331,53 @@ function invTrkCanvasJpeg(src, w, h){
   return c.toDataURL('image/jpeg',0.82);
 }
 // Opens a scan without rendering every page at once: pages are drawn only when read (a 300-page PDF is fine).
+// ---- change status (and its date) for all ticked rows at once
+function invTrkBulkStatus(rows){
+  if(!rows.length) return;
+  const m=invTrkModal(`Change status of ${rows.length} row(s)`, `
+    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+      <div class="field" style="min-width:300px;"><label>New status</label><select id="ibsStatus">${INVTRK_STATUSES.map(x=>`<option>${esc(x)}</option>`).join('')}</select></div>
+      <div class="field" id="ibsDateBox"><label id="ibsDateLabel">Date</label><input type="date" id="ibsDate" value="${invTrkToday()}"></div>
+    </div>
+    <p class="hint" id="ibsNote" style="margin-top:4px;"></p>
+    <div style="max-height:260px; overflow:auto;"><table style="font-size:11.5px;"><thead><tr><th>Co.</th><th>Client</th><th>Submission</th><th>Current status</th><th>Inv. No</th></tr></thead><tbody>${
+      rows.map(r=>`<tr><td>${esc(r.company)}</td><td>${esc(r.client_name)}</td><td>${esc(r.submission_mode||'')}</td><td>${invTrkBadge(r.status)}</td><td>${esc(r.invoice_no||'')}</td></tr>`).join('')}</tbody></table></div>
+    <div id="itmProgress" style="font-size:12.5px; margin-top:8px;"></div>`,
+    `<button class="btn btn-primary" id="ibsGo">Apply to ${rows.length} row(s)</button>`);
+  const st=m.querySelector('#ibsStatus'), box=m.querySelector('#ibsDateBox'), lab=m.querySelector('#ibsDateLabel'), note=m.querySelector('#ibsNote');
+  st.value='Submitted to Area Manager';
+  const sync=()=>{ const map=INVTRK_STATUS_DATE[st.value];
+    box.style.display=map?'':'none'; if(map) lab.textContent=map[1];
+    const noAckRows=rows.filter(r=>invTrkNoAck(r.submission_mode)).length;
+    note.textContent = st.value===INVTRK_FIN ? 'Ack to Finance date is set; rows without an Ack received date get the same date.'
+      : (st.value==='Submitted to Area Manager' && noAckRows) ? `${noAckRows} Portal / Soft row(s) with invoice details go straight to “${INVTRK_FIN}” (no acknowledgement needed).`
+      : map ? '' : 'This status has no date of its own.'; };
+  st.onchange=sync; sync();
+  m.querySelector('#ibsGo').onclick=async()=>{
+    const status=st.value, map=INVTRK_STATUS_DATE[status], d=m.querySelector('#ibsDate').value, prog=m.querySelector('#itmProgress');
+    if(map && !d){ prog.innerHTML='<span style="color:var(--red)">Enter the date.</span>'; return; }
+    m.querySelector('#ibsGo').disabled=true; prog.textContent='Saving…';
+    let ok=0; const errs=[];
+    // rows that end up identical are saved together
+    const groups=new Map();
+    rows.forEach(r=>{
+      const v={ status }; if(map) v[map[0]]=d;
+      if(status===INVTRK_FIN && !r.ack_received_date) v.ack_received_date=d;
+      invTrkApplyNoAck(Object.assign(v,{ invoice_no:r.invoice_no, amount:r.amount, handover_date:v.handover_date||r.handover_date,
+        ack_received_date:v.ack_received_date||r.ack_received_date, ack_submitted_date:v.ack_submitted_date||r.ack_submitted_date }), r.submission_mode);
+      delete v.invoice_no; delete v.amount;
+      ['handover_date','ack_received_date','ack_submitted_date'].forEach(k=>{ if(v[k]===r[k]) delete v[k]; });
+      const key=JSON.stringify(v); if(!groups.has(key)) groups.set(key,{v,ids:[]}); groups.get(key).ids.push(r.id);
+    });
+    for(const {v,ids} of groups.values()){
+      const { error } = await sb.from('invoice_tracker').update(v).in('id', ids);
+      if(error) errs.push(error.message); else ok+=ids.length;
+    }
+    prog.innerHTML=`${ok} row(s) updated.`+(errs.length?`<div style="color:var(--red)">${[...new Set(errs)].map(esc).join('<br>')}</div>`:'');
+    if(ok){ invTrk.selected.clear(); setTimeout(()=>{ m.classList.remove('show'); renderContent(); }, 600); }
+    else m.querySelector('#ibsGo').disabled=false;
+  };
+}
 async function invTrkOpenScan(file){
   if(/pdf$/i.test(file.type)||/\.pdf$/i.test(file.name)){
     const lib=await invTrkLoadPdf();
@@ -5543,7 +5609,8 @@ async function invTrkReviewInvoices(m, found){
     <td><input data-f="invoice_no" value="${esc(x.invoice_no)}" style="width:90px;"></td>
     <td><input type="date" data-f="invoice_date" value="${esc(x.invoice_date)}"></td>
     <td><input type="number" step="0.01" data-f="amount" value="${x.amount??''}" style="width:105px;"></td>
-    <td><select data-f="status">${INVTRK_STATUSES.map(s=>`<option ${s==='Submitted to Area Manager'?'selected':''}>${esc(s)}</option>`).join('')}</select></td>
+    <td><select data-f="status">${INVTRK_STATUSES.map(s=>`<option ${s===invTrkScanStatus(pool.find(r=>r.id===x.match))?'selected':''}>${esc(s)}</option>`).join('')}</select>
+      <div data-f-noack style="font-size:10.5px; color:var(--cyan); margin-top:2px;">${invTrkNoAck(pool.find(r=>r.id===x.match)?.submission_mode)?esc(pool.find(r=>r.id===x.match).submission_mode)+' - no ack needed':''}</div></td>
     <td><input type="date" data-f="handover_date" value="${today}"></td></tr>`;}).join('')}
   </tbody></table>`;
   // changing month or company refreshes the row choices
@@ -5555,7 +5622,12 @@ async function invTrkReviewInvoices(m, found){
     const refresh=()=>{ const mo=tr.querySelector('[data-f=month]').value, co=tr.querySelector('[data-f=company]').value;
       const b=best({...x,company:co},mo); sel.innerHTML=optRows(mo,co,b.id,{...x,company:co}); show(HOW_LABEL[b.how]); };
     tr.querySelector('[data-f=month]').onchange=refresh; tr.querySelector('[data-f=company]').onchange=refresh;
-    sel.onchange=()=>show('');
+    const stSel=tr.querySelector('[data-f=status]'), noack=tr.querySelector('[data-f-noack]');
+    const syncStatus=()=>{ const sub=pool.find(r=>r.id===sel.value)?.submission_mode; const na=invTrkNoAck(sub);
+      if(INVTRK_EARLY.includes(stSel.value)||stSel.value===INVTRK_FIN||stSel.value===INVTRK_ACK) stSel.value = invTrkScanStatus(pool.find(r=>r.id===sel.value));
+      noack.textContent = na ? `${sub} - no ack needed` : ''; };
+    sel.onchange=()=>{ show(''); syncStatus(); };
+    const refresh0=refresh; tr.querySelector('[data-f=month]').onchange=()=>{ refresh0(); syncStatus(); }; tr.querySelector('[data-f=company]').onchange=()=>{ refresh0(); syncStatus(); };
   });
   const save=m.querySelector('#itmSave'); save.style.display='';
   save.onclick=async()=>{
@@ -5573,6 +5645,12 @@ async function invTrkReviewInvoices(m, found){
           amount:g('amount')===''?null:Number(g('amount')), status:g('status'), handover_date:g('handover_date')||null };
         // remembered: next time the same site (or client, when there is no site) finds this row by itself
         if(canLearn && (x.client_name||x.site)) v.invoice_client = x.site ? `${x.site} | ${x.client_name||''}` : x.client_name;
+        { const row0 = g('match')!=='__new' ? pool.find(r=>r.id===g('match')) : null;     // dates already on the row are kept
+          if(row0 && row0.status && !INVTRK_EARLY.includes(row0.status) && row0.handover_date) delete v.handover_date;
+          if(v.status===INVTRK_FIN){
+            if(!row0?.ack_received_date) v.ack_received_date=v.handover_date||invTrkToday();
+            if(!row0?.ack_submitted_date) v.ack_submitted_date=v.handover_date||invTrkToday(); } }
+        invTrkApplyNoAck(v, g('match')!=='__new' ? pool.find(r=>r.id===g('match'))?.submission_mode : null);
         let error;
         if(g('match')!=='__new'){ used.add(g('match')); ({ error } = await sb.from('invoice_tracker').update(v).eq('id', g('match'))); }
         else {
@@ -5743,7 +5821,8 @@ function invTrkUploadExcel(){
       rows.forEach(r=>{
         const same=(ex||[]).filter(e=>!used.has(e.id)&&e.month===r.month&&e.company===r.company&&invTrkNormName(e.client_name)===invTrkNormName(r.client_name));
         const hit=same.find(e=>r.invoice_no&&e.invoice_no&&invTrkKey(e.invoice_no)===invTrkKey(r.invoice_no))||same.find(e=>!e.invoice_no||!r.invoice_no)||null;
-        if(hit){ used.add(hit.id); r._id=hit.id; upd++; }
+        if(hit){ used.add(hit.id); r._id=hit.id; r._sub=hit.submission_mode; upd++; }
+        invTrkApplyNoAck(r, r.submission_mode || r._sub);
       });
       plan=rows;
       const byCo={}; rows.forEach(r=>{ byCo[r.company]=(byCo[r.company]||0)+1; });
@@ -5757,7 +5836,7 @@ function invTrkUploadExcel(){
   };
   m.querySelector('#ituGo').onclick=async()=>{
     if(!plan) return; const go=m.querySelector('#ituGo'); go.disabled=true; const prog=m.querySelector('#itmProgress');
-    const clean=plan.map(r=>{ const {_sheet,_id,...v}=r; return {_id, v}; });
+    const clean=plan.map(r=>{ const {_sheet,_id,_sub,...v}=r; return {_id, v}; });
     let done=0; const errs=[];
     const inserts=clean.filter(x=>!x._id).map(x=>x.v);
     for(let i=0;i<inserts.length;i+=200){
@@ -5820,6 +5899,118 @@ function invTrkUploadSites(){
       (data.not_in_list_kept?` <span style="color:var(--amber)">${data.not_in_list_kept} row(s) not in the list were kept because they already have invoice data - check them.</span>`:'');
     m.querySelector('#itmReview').innerHTML=''; go.style.display='none';
     invTrk.month=mo; invTrk.filled={}; renderContent();
+  };
+}
+// ---- Project mapping: Excel with a Project dropdown (from the live project list), then upload it back
+let invTrkExcelJs=null;
+async function invTrkLoadExcelJs(){
+  if(invTrkExcelJs) return invTrkExcelJs;
+  for(const src of ['https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js','https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js']){
+    try{ await new Promise((ok,fail)=>{ const t=document.createElement('script'); t.src=src; t.onload=ok; t.onerror=fail; document.head.appendChild(t); }); if(window.ExcelJS) return invTrkExcelJs=window.ExcelJS; }catch(e){}
+  }
+  throw new Error('could not load the Excel library - check the internet connection');
+}
+async function invTrkProjectsList(){
+  const { data, error } = await sb.from('projects').select('id, project_name, project_code, sites(site_name)').order('project_name');
+  if(error) throw error;
+  const seen={};
+  return (data||[]).map(p=>{ let label=(p.project_name||'').trim()+(p.project_code?` [${p.project_code}]`:'');
+    if(seen[label]) label+=` (${++seen[label]})`; else seen[label]=1;
+    return {...p, label, siteNames:(p.sites||[]).map(x=>x.site_name).filter(Boolean)}; });
+}
+function invTrkProjectGuess(row, projects){
+  let best=null, sc=0;
+  projects.forEach(p=>{ const s=Math.max(invTrkSimilar(row.client_name,p.project_name), ...p.siteNames.map(n=>invTrkSimilar(row.client_name,n)), 0);
+    if(s>sc){ sc=s; best=p; } });
+  return { project:best, score:sc };
+}
+function invTrkProjectMapping(){
+  const m=invTrkModal('Link tracker sites to Projects', `
+    <p class="hint" style="margin-top:0;">1. <b>Download</b> the mapping sheet: one row per tracker site (from ${esc(invTrkMonthLabel(invTrk.month))}), with a
+      <b>Project</b> dropdown filled from your current project list. Sites with no matching project are <span style="background:#ffd966;color:#000;padding:0 4px;">highlighted</span> -
+      add those projects in Projects &amp; Contracts first, or pick one. 2. Fill the Project column. 3. <b>Upload</b> it here. Links apply from the month you choose and carry forward every month.</p>
+    <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">
+      <button class="btn btn-primary" id="ipmDownload">⬇ Download mapping sheet</button>
+      <div class="field"><label>Apply links from month</label><input type="month" id="ipmMonth" value="${esc(invTrk.month)}"></div>
+      <div class="field" style="flex:1; min-width:240px;"><label>Filled mapping sheet</label><input type="file" id="ipmFile" accept=".xlsx"></div>
+    </div>
+    <div id="itmProgress" style="font-size:12.5px; color:var(--text-mid); margin:8px 0;"></div><div id="itmReview"></div>`,
+    `<button class="btn btn-primary" id="ipmCheck">Check upload</button><button class="btn btn-primary" id="ipmGo" style="display:none;">Save links</button>`);
+  const prog=m.querySelector('#itmProgress');
+  m.querySelector('#ipmDownload').onclick=async()=>{
+    try{
+      prog.textContent='Building the sheet…';
+      const [ExcelJS, projects] = await Promise.all([invTrkLoadExcelJs(), invTrkProjectsList()]);
+      const { data, error } = await sb.from('invoice_tracker').select('company,sl_no,client_name,manager,submission_mode,project_id').eq('month', invTrk.month+'-01').order('company').order('sl_no');
+      if(error) throw error;
+      const seen=new Set(), rows=(data||[]).filter(r=>{ const k=r.company+'|'+invTrkNormName(r.client_name); if(seen.has(k)) return false; seen.add(k); return true; });
+      if(!rows.length){ prog.textContent='This month has no sites - open a month that has the site list.'; return; }
+      const wb=new ExcelJS.Workbook();
+      const ws=wb.addWorksheet('Mapping', {views:[{state:'frozen', ySplit:1}]});
+      const pl=wb.addWorksheet('Projects');
+      pl.columns=[{header:'Project (as in the dropdown)',key:'label',width:55},{header:'Project name',key:'name',width:45},{header:'Code',key:'code',width:14},{header:'Sites',key:'sites',width:60}];
+      projects.forEach(p=>pl.addRow({label:p.label,name:p.project_name,code:p.project_code||'',sites:p.siteNames.join(', ')}));
+      pl.getRow(1).font={bold:true};
+      ws.columns=[{header:'Company',key:'co',width:10},{header:'Sl No',key:'sl',width:7},{header:'Tracker site / client',key:'site',width:55},
+        {header:'Manager',key:'mgr',width:13},{header:'Submission',key:'sub',width:16},{header:'Project (choose from list)',key:'proj',width:55},
+        {header:'Suggested by name',key:'sug',width:45},{header:'Note',key:'note',width:42}];
+      let missing=0;
+      rows.forEach(r=>{
+        const cur=projects.find(p=>p.id===r.project_id); const g=invTrkProjectGuess(r, projects);
+        const pick = cur ? cur.label : (g.score>=0.6 ? g.project.label : '');
+        const note = cur ? 'linked already' : g.score>=0.6 ? 'suggested - check it' : 'NO MATCHING PROJECT - add it or choose one';
+        const row=ws.addRow({co:r.company, sl:r.sl_no, site:r.client_name, mgr:r.manager||'', sub:r.submission_mode||'', proj:pick, sug:(!cur && g.project && g.score>=0.35)?g.project.label:'', note});
+        row.getCell('proj').dataValidation={type:'list', allowBlank:true, showErrorMessage:true, errorTitle:'Project', error:'Pick a project from the list (sheet "Projects").',
+          formulae:[`Projects!$A$2:$A$${Math.max(2,projects.length+1)}`]};
+        if(!cur && g.score<0.6){ missing++; row.eachCell({includeEmpty:true},c=>{ c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFFD966'}}; }); }
+      });
+      ws.getRow(1).font={bold:true}; ws.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFDDEBF7'}};
+      ws.autoFilter={from:'A1', to:'H1'};
+      const help=wb.addWorksheet('How to');
+      [['1. In "Mapping", choose the Project for each site from the dropdown (column F).'],['2. Yellow rows: no project with a similar name exists - add the project in Projects & Contracts (then download again), or choose the right one.'],
+       ['3. Leave a cell empty to remove a link. Do not change columns A-C.'],['4. Upload the file in Invoice Tracker → 🔗 Project mapping.']].forEach(x=>help.addRow(x));
+      help.getColumn(1).width=120;
+      const buf=await wb.xlsx.writeBuffer();
+      const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+      a.download=`Invoice Tracker - Project mapping - ${invTrk.month}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
+      prog.innerHTML=`Downloaded: <b>${rows.length}</b> sites, <b>${projects.length}</b> projects in the dropdown. <b style="color:var(--amber)">${missing}</b> site(s) highlighted - no matching project.`;
+    }catch(e){ prog.innerHTML=`<span style="color:var(--red)">${esc(e.message||e)}</span>`; }
+  };
+  let links=null;
+  m.querySelector('#ipmCheck').onclick=async()=>{
+    const f=m.querySelector('#ipmFile').files[0];
+    if(!f){ prog.textContent='Choose the filled mapping sheet.'; return; }
+    try{
+      const projects=await invTrkProjectsList();
+      const wb=XLSX.read(await f.arrayBuffer(),{type:'array'});
+      const ws=wb.Sheets['Mapping']||wb.Sheets[wb.SheetNames[0]];
+      const aoa=XLSX.utils.sheet_to_json(ws,{header:1, defval:''});
+      const head=(aoa[0]||[]).map(h=>String(h).toLowerCase());
+      const ci=head.findIndex(h=>/^company/.test(h)), si=head.findIndex(h=>/site|client/.test(h)), pi=head.findIndex(h=>/^project/.test(h));
+      if(ci<0||si<0||pi<0){ prog.innerHTML='<span style="color:var(--red)">This is not the mapping sheet (columns Company, Tracker site, Project are needed).</span>'; return; }
+      const bad=[]; links=[];
+      aoa.slice(1).forEach(r=>{ const co=String(r[ci]||'').trim().toUpperCase(), site=String(r[si]||'').trim(), pj=String(r[pi]||'').trim();
+        if(!co||!site) return;
+        const p = pj ? (projects.find(x=>x.label===pj) || projects.find(x=>x.project_name && x.project_name.trim().toLowerCase()===pj.toLowerCase())) : null;
+        if(pj && !p) bad.push(`${co} · ${site}: “${pj}” is not in the project list`);
+        else links.push({company:co, client_name:site, project_id:p?p.id:null, _label:p?p.label:''});
+      });
+      const n=links.filter(x=>x.project_id).length;
+      prog.innerHTML=`<b>${links.length}</b> sites read: <b>${n}</b> linked to a project, <b>${links.length-n}</b> without a project.`+
+        (bad.length?`<div style="color:var(--red)">${bad.length} not saved - project not found:<br>${bad.slice(0,10).map(esc).join('<br>')}${bad.length>10?'<br>…':''}</div>`:'');
+      m.querySelector('#itmReview').innerHTML=`<div style="max-height:280px; overflow:auto;"><table style="font-size:11.5px;"><thead><tr><th>Co.</th><th>Tracker site</th><th>Project</th></tr></thead><tbody>${
+        links.map(x=>`<tr><td>${esc(x.company)}</td><td>${esc(x.client_name)}</td><td>${x._label?esc(x._label):'<span style="color:var(--text-dim)">— no project —</span>'}</td></tr>`).join('')}</tbody></table></div>`;
+      m.querySelector('#ipmGo').style.display=links.length?'':'none';
+    }catch(e){ prog.innerHTML=`<span style="color:var(--red)">Could not read the file: ${esc(e.message||e)}</span>`; }
+  };
+  m.querySelector('#ipmGo').onclick=async()=>{
+    if(!links) return; const mo=m.querySelector('#ipmMonth').value; if(!mo){ prog.textContent='Choose the month.'; return; }
+    const go=m.querySelector('#ipmGo'); go.disabled=true; prog.textContent='Saving links…';
+    const { data, error } = await sb.rpc('invoice_tracker_set_projects', { from_month: mo+'-01', links: links.map(({_label,...x})=>x) });
+    go.disabled=false;
+    if(error){ prog.innerHTML=`<span style="color:var(--red)">Failed: ${esc(error.message)}${/set_projects|function/i.test(error.message||'')?' - run invoice_tracker_update_all.sql in Supabase first':''}</span>`; return; }
+    prog.innerHTML=`✓ Saved: ${data.rows_updated} tracker row(s) updated from ${esc(invTrkMonthLabel(mo))} on.`+(data.sites_not_found?` <span style="color:var(--amber)">${data.sites_not_found} site(s) from the sheet are not in the tracker any more.</span>`:'');
+    go.style.display='none';
   };
 }
 function invTrkExport(rows){
