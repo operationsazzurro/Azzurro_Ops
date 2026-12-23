@@ -5078,7 +5078,8 @@ function invTrkApplyNoAck(v, sub){
   v.status = INVTRK_FIN; v.ack_received_date = v.ack_received_date || d; v.ack_submitted_date = v.ack_submitted_date || d;
   return v;
 }
-const invTrk = { month:null, company:'', manager:'', submission:'', status:'', q:'', rows:[], selected:new Set() };
+const invTrk = { month:null, company:'', manager:'', submission:'', project:'', status:'', q:'', rows:[], selected:new Set(), projects:[] };
+function invTrkProjName(id){ const p=(invTrk.projects||[]).find(x=>x.id===id); return p ? p.label : ''; }
 
 function invTrkToday(){ const d=new Date(); return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10); }
 function invTrkMonthLabel(m){ return m ? new Date(m.slice(0,7)+'-01T00:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'}) : ''; }
@@ -5174,6 +5175,9 @@ async function renderInvoiceTracker(el){
     throw error;
   }
   invTrk.rows = data||[];
+  // project names for the Project column (tracker sites are linked to projects via 🔗 Project mapping)
+  { const { data:pr } = await sb.from('projects').select('id, project_name, project_code').order('project_name');
+    const seen={}; invTrk.projects=(pr||[]).map(p=>{ let label=(p.project_name||'').trim()+(p.project_code?` [${p.project_code}]`:''); if(seen[label]) label+=` (${++seen[label]})`; else seen[label]=1; return {...p,label}; }); }
   invTrk.selected = new Set([...invTrk.selected].filter(id=>invTrk.rows.some(r=>r.id===id)));
   const writeOk = canWrite();
   const managers = [...new Set(invTrk.rows.map(r=>(r.manager||'').trim()).filter(Boolean))].sort();
@@ -5194,6 +5198,9 @@ async function renderInvoiceTracker(el){
       <input type="month" id="itMonth" value="${esc(invTrk.month)}" style="width:auto;">
       <select id="itCompany" style="width:auto;"><option value="">All companies</option>${Object.keys(INVTRK_COMPANIES).map(c=>`<option ${invTrk.company===c?'selected':''}>${c}</option>`).join('')}</select>
       <select id="itManager" style="width:auto;"><option value="">All managers</option>${managers.map(m=>`<option ${invTrk.manager===m?'selected':''}>${esc(m)}</option>`).join('')}</select>
+      <select id="itProject" style="width:auto; max-width:260px;"><option value="">All projects</option><option value="__none" ${invTrk.project==='__none'?'selected':''}>(no project linked)</option>${
+        [...new Set(invTrk.rows.map(r=>r.project_id).filter(Boolean))].map(id=>({id,label:invTrkProjName(id)||'(unknown project)'})).sort((a,b)=>a.label.localeCompare(b.label))
+          .map(o=>`<option value="${o.id}" ${invTrk.project===o.id?'selected':''}>${esc(o.label)}</option>`).join('')}</select>
       <select id="itSubmission" style="width:auto;"><option value="">All submissions</option>${[...new Set(invTrk.rows.map(r=>(r.submission_mode||'').trim()).filter(Boolean))].sort().map(x=>`<option ${invTrk.submission===x?'selected':''}>${esc(x)}</option>`).join('')}</select>
       <select id="itStatus" style="width:auto;"><option value="">All statuses</option>${INVTRK_STATUSES.map(s=>`<option ${invTrk.status===s?'selected':''}>${esc(s)}</option>`).join('')}</select>
       <input class="search-box" id="itSearch" placeholder="Search client / invoice no..." value="${esc(invTrk.q)}">
@@ -5204,7 +5211,7 @@ async function renderInvoiceTracker(el){
     <div class="grid-4" id="itStats" style="margin-bottom:12px;"></div>
     <div style="overflow-x:auto;"><table><thead><tr>
       ${writeOk?'<th><input type="checkbox" id="itAll" title="Select all shown"></th>':''}
-      <th>Co.</th><th>Sl</th><th>Client</th><th>Manager</th><th>Submission</th><th>Status</th><th>Handover</th><th>Ack Rec'd</th><th>Ack to Finance</th>
+      <th>Co.</th><th>Sl</th><th>Client</th><th>Project</th><th>Manager</th><th>Submission</th><th>Status</th><th>Handover</th><th>Ack Rec'd</th><th>Ack to Finance</th>
       <th style="text-align:right;">Amount</th><th>Inv. Date</th><th>Inv. No</th><th>Remarks</th>${writeOk?'<th></th>':''}
     </tr></thead><tbody id="itBody"></tbody></table></div>
     <p class="hint">Scans are read by the AI on your bot server (chat ⚙ → bot server address and key). Check the filled values before saving. Invoice numbers are matched per company.</p>
@@ -5215,8 +5222,9 @@ async function renderInvoiceTracker(el){
     const shown = invTrk.rows.filter(r=>
       (!invTrk.company||r.company===invTrk.company) && (!invTrk.manager||(r.manager||'').trim()===invTrk.manager) &&
       (!invTrk.submission||(r.submission_mode||'').trim()===invTrk.submission) &&
+      (!invTrk.project||(invTrk.project==='__none'?!r.project_id:r.project_id===invTrk.project)) &&
       (!invTrk.status||(r.status||'Not Received from Accounts')===invTrk.status) &&
-      (!q || `${r.client_name} ${r.invoice_no||''} ${r.remarks||''} ${r.manager||''} ${r.submission_mode||''}`.toLowerCase().includes(q)));
+      (!q || `${r.client_name} ${r.invoice_no||''} ${r.remarks||''} ${r.manager||''} ${r.submission_mode||''} ${invTrkProjName(r.project_id)}`.toLowerCase().includes(q)));
     const count = s=>shown.filter(r=>(r.status||'Not Received from Accounts')===s).length;
     const total = shown.reduce((a,r)=>a+(Number(r.amount)||0),0);
     document.getElementById('itStats').innerHTML = `
@@ -5227,12 +5235,12 @@ async function renderInvoiceTracker(el){
       <div class="stat-card"><div class="label">Invoiced amount (AED)</div><div class="value" style="font-size:22px;">${invTrkMoney(total)}</div></div>`;
     document.getElementById('itBody').innerHTML = shown.length ? shown.map(r=>`<tr>
       ${writeOk?`<td><input type="checkbox" data-sel="${r.id}" ${invTrk.selected.has(r.id)?'checked':''}></td>`:''}
-      <td>${esc(r.company)}</td><td>${r.sl_no??''}</td><td>${esc(r.client_name)}</td><td>${esc(r.manager||'')}</td><td style="font-size:12px;">${esc(r.submission_mode||'')}</td>
+      <td>${esc(r.company)}</td><td>${r.sl_no??''}</td><td>${esc(r.client_name)}</td><td style="font-size:12px; max-width:200px;">${r.project_id?esc(invTrkProjName(r.project_id)||'(unknown project)'):'<span style="color:var(--amber)">— not linked —</span>'}</td><td>${esc(r.manager||'')}</td><td style="font-size:12px;">${esc(r.submission_mode||'')}</td>
       <td>${invTrkBadge(r.status)}</td><td>${fmtDate(r.handover_date)}</td><td>${fmtDate(r.ack_received_date)}</td><td>${fmtDate(r.ack_submitted_date)}</td>
       <td style="text-align:right; white-space:nowrap;">${invTrkMoney(r.amount)}</td><td>${fmtDate(r.invoice_date)}</td><td>${esc(r.invoice_no||'—')}</td>
       <td style="max-width:220px; font-size:12px; color:var(--text-mid);">${esc(r.remarks||'')}</td>
       ${writeOk?`<td style="white-space:nowrap;"><button class="icon-btn" data-edit="${r.id}" title="Edit">✎</button>${isAdmin()?`<button class="icon-btn" data-del="${r.id}" title="Delete">🗑</button>`:''}</td>`:''}
-    </tr>`).join('') : `<tr class="empty-row"><td colspan="15">No rows for this month${invTrk.rows.length?' with these filters':''}.${(!invTrk.rows.length&&writeOk)?' Use “New month list” to copy last month\'s clients, or Upload Excel.':''}</td></tr>`;
+    </tr>`).join('') : `<tr class="empty-row"><td colspan="16">No rows for this month${invTrk.rows.length?' with these filters':''}.${(!invTrk.rows.length&&writeOk)?' Use “New month list” to copy last month\'s clients, or Upload Excel.':''}</td></tr>`;
     invTrk.shown = shown;
     bindRows();
   };
@@ -5253,6 +5261,7 @@ async function renderInvoiceTracker(el){
   document.getElementById('itCompany').onchange = e=>{ invTrk.company=e.target.value; draw(); };
   document.getElementById('itManager').onchange = e=>{ invTrk.manager=e.target.value; draw(); };
   document.getElementById('itSubmission').onchange = e=>{ invTrk.submission=e.target.value; draw(); };
+  document.getElementById('itProject').onchange = e=>{ invTrk.project=e.target.value; draw(); };
   document.getElementById('itStatus').onchange = e=>{ invTrk.status=e.target.value; draw(); };
   document.getElementById('itSearch').oninput = e=>{ invTrk.q=e.target.value; draw(); };
   document.getElementById('itExport').onclick = ()=>invTrkExport(invTrk.shown||invTrk.rows);
@@ -5285,7 +5294,7 @@ function invTrkFields(current){
     {k:'month',l:'Invoice month',type:'month'},
     {k:'company',l:'Company',type:'select',options:Object.keys(INVTRK_COMPANIES)},
     {k:'sl_no',l:'Sl. No',type:'number'},
-    {k:'client_name',l:'Client name'},{k:'manager',l:'Manager'},{k:'submission_mode',l:'Submission (Hard / Soft / Portal)',type:'select',options:invTrkSubmissionOptions(current&&current.submission_mode)},
+    {k:'client_name',l:'Client name'},{k:'project_label',l:'Project (link)',type:'select',options:['',...(invTrk.projects||[]).map(p=>p.label)]},{k:'manager',l:'Manager'},{k:'submission_mode',l:'Submission (Hard / Soft / Portal)',type:'select',options:invTrkSubmissionOptions(current&&current.submission_mode)},
     {k:'status',l:'Status',type:'select',options:INVTRK_STATUSES},
     {k:'invoice_no',l:'Invoice No'},{k:'invoice_date',l:'Invoice date',type:'date'},{k:'amount',l:'Amount (AED, incl. VAT)',type:'number'},
     {k:'handover_date',l:'Handover date (to Area Manager)',type:'date'},
@@ -5303,9 +5312,12 @@ function invTrkClean(v){
   return out;
 }
 async function invTrkEdit(row){
-  const existing = row ? {...row, month:String(row.month).slice(0,7)} : { month:invTrk.month, company:invTrk.company||'AFM', status:'Not Received from Accounts' };
+  const existing = row ? {...row, month:String(row.month).slice(0,7), project_label:invTrkProjName(row.project_id)} : { month:invTrk.month, company:invTrk.company||'AFM', status:'Not Received from Accounts' };
+  const oldProject = row ? (row.project_id||null) : null, oldCompany = row && row.company, oldClient = row && row.client_name;
   await openForm('Invoice Tracker Row', invTrkFields(row), async(values)=>{
+    const lab=values.project_label; delete values.project_label;
     const v=invTrkClean(values);
+    v.project_id = lab ? ((invTrk.projects||[]).find(p=>p.label===lab)||{}).id || null : null;
     if(!v.client_name){ alert('Client name is required.'); return; }
     if(v.status==='Submitted to Area Manager' && !v.handover_date) v.handover_date=invTrkToday();
     if(v.status===INVTRK_FIN && !v.ack_submitted_date) v.ack_submitted_date=invTrkToday();
@@ -5314,12 +5326,58 @@ async function invTrkEdit(row){
     invTrkApplyNoAck(v, v.submission_mode);
     const q = row ? sb.from('invoice_tracker').update(v).eq('id', row.id) : sb.from('invoice_tracker').insert(v);
     const { error } = await q;
-    if(error) alert('Save failed: '+error.message); else renderContent();
+    if(error){ alert('Save failed: '+error.message); return; }
+    // a changed project link applies to this site from this month on (later months too)
+    if(row && oldProject!==(v.project_id||null)){
+      const { error:e2 } = await sb.rpc('invoice_tracker_set_projects', { from_month: v.month||String(row.month).slice(0,10), links:[{company:v.company||oldCompany, client_name:v.client_name||oldClient, project_id:v.project_id}] });
+      if(e2) alert('Saved, but the project link for later months could not be updated: '+e2.message);
+    }
+    renderContent();
   }, row ? existing : null);
   if(!row){ // openForm only pre-fills when editing - set sensible defaults for a new row
     const w=document.getElementById('formFields');
     Object.entries(existing).forEach(([k,val])=>{ const i=w.querySelector(`[data-k="${k}"]`); if(i) i.value=val; });
+    await invTrkClientDropdown(w);
   }
+}
+
+// Add form: Client name = dropdown of the invoice site names of the chosen company.
+// Picking a site fills Sl. No, Manager and Submission; "Other" lets you type a new name.
+async function invTrkClientDropdown(w){
+  const input=w.querySelector('[data-k="client_name"]'), coSel=w.querySelector('[data-k="company"]');
+  if(!input || !coSel) return;
+  // site list: latest row of every site up to the month being viewed (this month's list first)
+  const since=new Date(invTrk.month+'-01T00:00:00'); since.setMonth(since.getMonth()-3);
+  const { data } = await sb.from('invoice_tracker').select('company,sl_no,client_name,manager,submission_mode,project_id,month')
+    .gte('month', since.toISOString().slice(0,7)+'-01').lte('month', invTrk.month+'-01').order('month',{ascending:false});
+  const sites=new Map();
+  [...(invTrk.rows||[]), ...(data||[])].forEach(r=>{ const k=r.company+'|'+invTrkNormName(r.client_name); if(!sites.has(k)) sites.set(k,r); });
+  const taken=new Set((invTrk.rows||[]).map(r=>r.company+'|'+invTrkNormName(r.client_name)));
+  const sel=document.createElement('select'); sel.dataset.k='client_name';
+  const typed=document.createElement('input'); typed.type='text'; typed.placeholder='Type the new site / client name'; typed.style.marginTop='6px'; typed.style.display='none';
+  const note=document.createElement('div'); note.className='hint'; note.style.marginTop='4px';
+  const fill=()=>{
+    const co=coSel.value;
+    const list=[...sites.values()].filter(r=>r.company===co).sort((a,b)=>(a.sl_no??1e9)-(b.sl_no??1e9)||a.client_name.localeCompare(b.client_name));
+    sel.innerHTML=`<option value="">— choose the site —</option>`+list.map(r=>`<option value="${esc(r.client_name).replace(/"/g,'&quot;')}">${r.sl_no!=null?r.sl_no+'. ':''}${esc(r.client_name)}${taken.has(co+'|'+invTrkNormName(r.client_name))?' (already in this month)':''}</option>`).join('')+
+      `<option value="__other">➕ Other - type a new name</option>`;
+    note.textContent=list.length?'':`No ${co} sites in the tracker yet - choose “Other” or upload the site list.`;
+  };
+  const pick=()=>{
+    const other=sel.value==='__other';
+    typed.style.display=other?'':'none';
+    // the typed box carries the value only while "Other" is chosen
+    if(other){ sel.removeAttribute('data-k'); typed.dataset.k='client_name'; typed.focus(); return; }
+    typed.removeAttribute('data-k'); sel.dataset.k='client_name';
+    const r=sites.get(coSel.value+'|'+invTrkNormName(sel.value)); if(!r) return;
+    const set=(k,v)=>{ const i=w.querySelector(`[data-k="${k}"]`); if(i && v!=null) i.value=v; };
+    set('sl_no', r.sl_no); set('manager', r.manager); if(r.project_id) set('project_label', invTrkProjName(r.project_id));
+    const sub=w.querySelector('[data-k="submission_mode"]');
+    if(sub && r.submission_mode){ if(![...sub.options].some(o=>o.value===r.submission_mode)) sub.add(new Option(r.submission_mode, r.submission_mode)); sub.value=r.submission_mode; }
+    note.textContent=taken.has(coSel.value+'|'+invTrkNormName(sel.value)) ? 'This site already has a row in this month - usually you edit that row (✎) instead of adding another.' : '';
+  };
+  input.replaceWith(sel); sel.after(typed); typed.after(note);
+  fill(); sel.onchange=pick; coSel.addEventListener('change',()=>{ fill(); pick(); });
 }
 
 // ---------------------------------------------------------------- scans -> page images
