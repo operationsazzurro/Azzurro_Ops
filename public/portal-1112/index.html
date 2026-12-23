@@ -5274,12 +5274,18 @@ async function renderInvoiceTracker(el){
 }
 
 
-function invTrkFields(){
+// Submission choices: the standard ones + any already used in the tracker (and the row's own value)
+const INVTRK_SUBMISSIONS = ['Hard','Soft','Portal','Hard / Soft','Portal (email for GRN)','Soft (WhatsApp)','Soft (Dubai) / Portal (Al Ain)'];
+function invTrkSubmissionOptions(current){
+  const all=[...INVTRK_SUBMISSIONS, ...(invTrk.rows||[]).map(r=>(r.submission_mode||'').trim()), (current||'').trim()].filter(Boolean);
+  return ['', ...new Set(all)];
+}
+function invTrkFields(current){
   return [
     {k:'month',l:'Invoice month',type:'month'},
     {k:'company',l:'Company',type:'select',options:Object.keys(INVTRK_COMPANIES)},
     {k:'sl_no',l:'Sl. No',type:'number'},
-    {k:'client_name',l:'Client name'},{k:'manager',l:'Manager'},{k:'submission_mode',l:'Submission (Hard / Soft / Portal)'},
+    {k:'client_name',l:'Client name'},{k:'manager',l:'Manager'},{k:'submission_mode',l:'Submission (Hard / Soft / Portal)',type:'select',options:invTrkSubmissionOptions(current&&current.submission_mode)},
     {k:'status',l:'Status',type:'select',options:INVTRK_STATUSES},
     {k:'invoice_no',l:'Invoice No'},{k:'invoice_date',l:'Invoice date',type:'date'},{k:'amount',l:'Amount (AED, incl. VAT)',type:'number'},
     {k:'handover_date',l:'Handover date (to Area Manager)',type:'date'},
@@ -5298,7 +5304,7 @@ function invTrkClean(v){
 }
 async function invTrkEdit(row){
   const existing = row ? {...row, month:String(row.month).slice(0,7)} : { month:invTrk.month, company:invTrk.company||'AFM', status:'Not Received from Accounts' };
-  await openForm('Invoice Tracker Row', invTrkFields(), async(values)=>{
+  await openForm('Invoice Tracker Row', invTrkFields(row), async(values)=>{
     const v=invTrkClean(values);
     if(!v.client_name){ alert('Client name is required.'); return; }
     if(v.status==='Submitted to Area Manager' && !v.handover_date) v.handover_date=invTrkToday();
