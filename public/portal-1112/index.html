@@ -5329,6 +5329,27 @@ async function invTrkEdit(row){
     if(v.status===INVTRK_FIN && !v.ack_received_date && invTrkNoAck(v.submission_mode)) v.ack_received_date=v.ack_submitted_date;
     if(v.status===INVTRK_ACK && !v.ack_received_date) v.ack_received_date=invTrkToday();
     invTrkApplyNoAck(v, v.submission_mode);
+    // Adding for a site that already has a row this month: ask before writing a second row
+    if(!row){
+      const { data:same } = await sb.from('invoice_tracker').select('*').eq('month', v.month).eq('company', v.company);
+      const hits=(same||[]).filter(r=>invTrkNormName(r.client_name)===invTrkNormName(v.client_name));
+      if(hits.length){
+        const choice=await invTrkAskExisting(hits, v);
+        if(choice==='back'){ setTimeout(()=>document.getElementById('formModal').classList.add('show'),0); return; }
+        if(choice && choice!=='new'){
+          const ex=hits.find(r=>r.id===choice);
+          const upd={};                          // fill the existing row: only what was entered, nothing is blanked
+          Object.entries(v).forEach(([k,val])=>{ if(val!==null && val!=='' && k!=='sl_no' && k!=='month' && k!=='company' && k!=='client_name') upd[k]=val; });
+          if(upd.status==='Not Received from Accounts' && ex.status && ex.status!=='Not Received from Accounts') delete upd.status;
+          invTrkApplyNoAck(Object.assign(upd,{handover_date:upd.handover_date||ex.handover_date}), upd.submission_mode||ex.submission_mode);
+          if(upd.handover_date===ex.handover_date) delete upd.handover_date;
+          const { error } = await sb.from('invoice_tracker').update(upd).eq('id', ex.id);
+          if(error){ alert('Save failed: '+error.message); return; }
+          renderContent(); return;
+        }
+        if(!choice){ return; }
+      }
+    }
     const q = row ? sb.from('invoice_tracker').update(v).eq('id', row.id) : sb.from('invoice_tracker').insert(v);
     const { error } = await q;
     if(error){ alert('Save failed: '+error.message); return; }
@@ -5348,6 +5369,26 @@ async function invTrkEdit(row){
   }
 }
 
+// "This site already has a row in this month" - update it, add a second invoice row, or go back
+function invTrkAskExisting(hits, v){
+  return new Promise(resolve=>{
+    const m=invTrkModal('This site is already in the tracker', `
+      <p style="font-size:13px; margin-top:0;"><b>${esc(v.client_name)}</b> (${esc(v.company)}) already has ${hits.length>1?hits.length+' rows':'a row'} in <b>${esc(invTrkMonthLabel(v.month))}</b>:</p>
+      <table style="font-size:12px;"><thead><tr><th>Status</th><th>Inv. No</th><th>Amount</th><th>Inv. Date</th><th></th></tr></thead><tbody>${hits.map(r=>`<tr>
+        <td>${invTrkBadge(r.status)}</td><td>${esc(r.invoice_no||'—')}</td><td>${invTrkMoney(r.amount)}</td><td>${fmtDate(r.invoice_date)}</td>
+        <td><button class="btn btn-primary" data-pick="${r.id}">${r.invoice_no?(String(r.invoice_no)===String(v.invoice_no||'')?'Update this row':'Overwrite invoice #'+esc(r.invoice_no)):'Fill this row'}</button></td></tr>`).join('')}</tbody></table>
+      <p class="hint">“Fill / Update” writes your details into that row (fields you left empty keep their values). Use “Add as second invoice” only when this site really has another invoice this month.</p>`,
+      `<button class="btn" id="iaeBack">Back to the form</button><button class="btn" id="iaeNew">Add as second invoice</button>`);
+    const done=v2=>{ m.classList.remove('show'); resolve(v2); };
+    m.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{
+      const r=hits.find(x=>x.id===b.dataset.pick);
+      if(r.invoice_no && v.invoice_no && String(r.invoice_no)!==String(v.invoice_no) && !confirm(`Replace invoice #${r.invoice_no} with #${v.invoice_no} in this row?`)) return;
+      done(r.id); });
+    m.querySelector('#iaeNew').onclick=()=>done('new');
+    m.querySelector('#iaeBack').onclick=()=>done('back');
+    m.querySelector('#itmClose').onclick=()=>done('back');
+  });
+}
 // Client name: a searchable box (type to filter) with the invoice site names of the chosen company.
 // Picking a site fills Manager, Submission and Project; a name not on the list becomes a new site.
 async function invTrkClientDropdown(w, row){
